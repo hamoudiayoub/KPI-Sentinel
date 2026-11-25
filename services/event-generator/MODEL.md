@@ -69,6 +69,10 @@ Orders arrive in two waves, around 10:30 and 16:00 local time. During Ramadan th
 
 The backfill stops at its end date: orders keep the status reached by then (`PLACED`, `CONFIRMED`, `SHIPPED`, `DELIVERED` or `CANCELLED`), and later steps are not written. A delivery row exists once an order is confirmed; its status follows the order (`SCHEDULED`, `IN_TRANSIT`, `DELIVERED`), and it becomes `FAILED` when a confirmed order is cancelled.
 
+## Live stream
+
+The live stream uses the same model on a simulated clock. For a tick covering `[t0, t1)`, the expected number of new orders is the sum of the points of sale's daily rates, times the share of the day's orders that the two waves place between `t0` and `t1`, times the day's market shock and the `--rate-scale`; the actual number is Poisson around it. Orders get the same baskets, prices and promotions (read from the ERP, so live price changes apply), and the same lifecycle, stored in `sim.order_schedule` and applied when the clock passes each step.
+
 ## Determinism
 
 Each day draws from its own generator, seeded by `(seed, day)`; prices, promotions, sizes and popularity have their own streams. The same seed, scale and end date always produce the same history, whatever the batching.

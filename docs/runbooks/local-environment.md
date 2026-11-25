@@ -15,7 +15,7 @@ make ps
 
 | Profile | Services |
 |---|---|
-| `core` | `postgres-source` (ERP, `atlas` database, schema applied by `flyway-source`), `postgres-platform` (`platform`, `keycloak`, `nessie`, `dagster` databases), `kafka-1` to `kafka-3`, `kafka-init` (topics), `kafka-ui` (http://localhost:8080) |
+| `core` | `postgres-source` (ERP, `atlas` database, schema applied by `flyway-source`), `postgres-platform` (`platform`, `keycloak`, `nessie`, `dagster` databases), `kafka-1` to `kafka-3`, `kafka-init` (topics), `kafka-ui` (http://localhost:8080), `event-generator` (seeds and backfills an empty ERP on first start, a few minutes, then runs the live stream; metrics on http://localhost:8094/metrics) |
 | `lake`, `platform`, `obs` | Added with their components |
 | `all` | Every service |
 
