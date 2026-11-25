@@ -36,7 +36,7 @@ def config() -> MarketConfig:
 @pytest.fixture(scope="session")
 def postgres() -> Iterator[Settings]:
     """Starts Postgres, applies the migrations like Flyway does, yields connection settings."""
-    from testcontainers.postgres import PostgresContainer
+    from testcontainers.community.postgres import PostgresContainer
 
     with PostgresContainer(
         POSTGRES_IMAGE, username="postgres", password="test-only", dbname="atlas", driver=None
