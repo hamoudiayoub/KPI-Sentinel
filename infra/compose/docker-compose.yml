@@ -201,17 +201,28 @@ services:
       retries: 12
       start_period: 30s
 
-  # Simulated ERP activity. Run commands with `make seed`, or
-  # `docker compose run --rm event-generator <command>`.
+  # Simulated ERP activity: on first start it loads the reference data and 18 months of
+  # history (a few minutes), then runs the live stream. Other commands: `make gen ARGS=...`.
   event-generator:
     build:
       context: ../..
       dockerfile: services/event-generator/Dockerfile
     image: kpi-sentinel/event-generator:local
-    profiles: [generator]
+    profiles: [core, all]
+    restart: unless-stopped
     networks: [sentinel]
+    command: ["live", "--bootstrap"]
+    stop_grace_period: 10s
     depends_on:
       flyway-source: { condition: service_completed_successfully }
+    ports:
+      - "127.0.0.1:${EVENT_GENERATOR_PORT:-8094}:8094"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8094/metrics', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
     environment:
       SENTINEL_GEN_DB_HOST: postgres-source
       SENTINEL_GEN_DB_PORT: 5432

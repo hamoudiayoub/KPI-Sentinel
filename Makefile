@@ -121,7 +121,7 @@ psql-platform: check-env ## Open psql on the platform Postgres server
 ##@ Simulated ERP
 
 SEED ?= 42
-GENERATOR := $(COMPOSE) --profile core --profile generator run --rm --build event-generator
+GENERATOR := $(COMPOSE) --profile core run --rm --build event-generator
 
 seed: check-env ## Load the ERP reference data (SEED=42; FORCE=1 replaces existing data)
 > $(GENERATOR) seed --seed $(SEED) $(if $(FORCE),--force)
