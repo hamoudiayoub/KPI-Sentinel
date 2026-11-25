@@ -33,11 +33,15 @@ def connect(settings: Settings) -> psycopg.Connection:
 
 
 def copy_rows(
-    conn: psycopg.Connection, table: str, columns: Sequence[str], rows: Iterable[Sequence[object]]
+    conn: psycopg.Connection,
+    table: str,
+    columns: Sequence[str],
+    rows: Iterable[Sequence[object]],
+    schema: str = "erp",
 ) -> int:
-    """Streams rows into erp.<table> with COPY; returns the number of rows written."""
-    statement = sql.SQL("COPY erp.{} ({}) FROM STDIN").format(
-        sql.Identifier(table), sql.SQL(", ").join(map(sql.Identifier, columns))
+    """Streams rows into <schema>.<table> with COPY; returns the number of rows written."""
+    statement = sql.SQL("COPY {} ({}) FROM STDIN").format(
+        sql.Identifier(schema, table), sql.SQL(", ").join(map(sql.Identifier, columns))
     )
     count = 0
     with conn.cursor() as cur, cur.copy(statement) as copy:

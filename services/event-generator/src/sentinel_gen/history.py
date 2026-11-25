@@ -35,6 +35,7 @@ from sentinel_gen.demand import (
 )
 from sentinel_gen.logs import log
 from sentinel_gen.market import Market, load_market
+from sentinel_gen.simstate import ensure_sim_schema, write_clock
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,11 @@ DELIVERY_COLUMNS = (
     "delivered_units",
 )  # fmt: skip
 RETURN_COLUMNS = ("order_id", "product_id", "quantity", "amount", "reason", "returned_at")
+PENDING_RETURN_COLUMNS = ("order_id", "product_id", "quantity", "amount", "reason", "return_at")
+SCHEDULE_COLUMNS = (
+    "order_id", "confirm_at", "cancel_at", "ship_at", "deliver_at", "promised_on",
+    "delivered_units",
+)  # fmt: skip
 PRICE_COLUMNS = ("id", "product_id", "effective_from", "list_price")
 PROMOTION_COLUMNS = ("id", "product_id", "channel", "starts_on", "ends_on", "discount_pct")
 
@@ -171,6 +177,9 @@ class Batch:
     lines: list[tuple] = field(default_factory=list)
     deliveries: list[tuple] = field(default_factory=list)
     returns: list[tuple] = field(default_factory=list)
+    # Hand-over to the live stream: future steps of open orders, and returns not yet due.
+    schedules: list[tuple] = field(default_factory=list)
+    pending_returns: list[tuple] = field(default_factory=list)
 
 
 def order_status(schedule_at: dict[str, np.ndarray], cutoff: int) -> np.ndarray:
@@ -308,16 +317,28 @@ def _append_day(
         )  # fmt: skip
 
     line_index, quantity, returned_at, reason = model.returns(rng, lines, at["delivered_at"])
-    keep = returned_at < cutoff
     net_unit = (lines.gross_cents - lines.discount_cents) // lines.quantity
     amounts = cents(net_unit[line_index] * quantity)
     returned = to_iso(returned_at)
-    for r in np.flatnonzero(keep):
+    for r in range(len(line_index)):
         j = line_index[r]
-        batch.returns.append(
+        row = (
+            order_ids[lines.order[j]], int(product_ids[j]), int(quantity[r]), amounts[r],
+            RETURN_REASONS[reason[r]], returned[r],
+        )  # fmt: skip
+        (batch.returns if returned_at[r] < cutoff else batch.pending_returns).append(row)
+
+    # Orders still open at the cutoff keep their full schedule for the live stream.
+    steps = {
+        name: to_iso(getattr(schedule, name))
+        for name in ("confirmed_at", "cancelled_at", "shipped_at", "delivered_at")
+    }
+    for i in np.flatnonzero(np.isin(status, ("PLACED", "CONFIRMED", "SHIPPED"))):
+        batch.schedules.append(
             (
-                order_ids[lines.order[j]], int(product_ids[j]), int(quantity[r]), amounts[r],
-                RETURN_REASONS[reason[r]], returned[r],
+                order_ids[i], steps["confirmed_at"][i], steps["cancelled_at"][i],
+                steps["shipped_at"][i], steps["delivered_at"][i], promised[i],
+                int(delivered_units[i]),
             )
         )  # fmt: skip
 
@@ -335,6 +356,7 @@ def backfill(
     start = months_before(end, months)
     if not calendar.covers(start, end):
         raise ValueError(f"the calendar does not cover {start} to {end}")
+    ensure_sim_schema(conn)
     with conn.transaction():
         populated = [t for t in HISTORY_TABLES if db.table_has_rows(conn, t)]
         # A previous backfill moved products.list_price to its last price change; the
@@ -353,6 +375,8 @@ def backfill(
         if populated:
             db.truncate(conn, HISTORY_TABLES)
             log(logger, "history emptied", tables=populated)
+        # The simulator state belongs to the history it continues.
+        conn.execute("TRUNCATE sim.order_schedule, sim.pending_returns, sim.clock")
 
     began = time.monotonic()
     market = load_market(conn, config, seed)
@@ -386,6 +410,10 @@ def backfill(
                 conn, "deliveries", DELIVERY_COLUMNS, batch.deliveries
             )
             totals["returns"] += db.copy_rows(conn, "returns", RETURN_COLUMNS, batch.returns)
+            db.copy_rows(conn, "order_schedule", SCHEDULE_COLUMNS, batch.schedules, schema="sim")
+            db.copy_rows(
+                conn, "pending_returns", PENDING_RETURN_COLUMNS, batch.pending_returns, schema="sim"
+            )
         log(
             logger,
             "month loaded",
@@ -395,6 +423,7 @@ def backfill(
         )
 
     with conn.transaction(), conn.cursor() as cur:
+        write_clock(conn, epoch(end))
         cur.executemany(
             "UPDATE erp.products SET list_price = %s WHERE id = %s AND list_price <> %s",
             [
