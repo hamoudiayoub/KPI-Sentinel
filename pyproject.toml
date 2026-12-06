@@ -22,6 +22,7 @@ dev = [
   "testcontainers[postgres]>=4.15",
   "check-jsonschema>=0.40",
   "jsonschema>=4.25",
+  "confluent-kafka>=2.14",
 ]
 
 [tool.uv]
@@ -57,7 +58,7 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"**/tests/**" = ["S101", "S106", "S603", "S607", "S608", "ANN"]   # asserts, test credentials, docker calls, fixture SQL, optional annotations
+"**/tests/**" = ["S101", "S106", "S310", "S603", "S607", "S608", "ANN"]   # asserts, test credentials, local HTTP, docker calls, fixture SQL, optional annotations
 "**/conftest.py" = ["S106", "S603", "S607"]   # test helpers use test credentials and call docker
 
 [tool.ruff.lint.isort]
@@ -66,6 +67,8 @@ known-first-party = ["sentinel_gen"]
 # --- pytest: shared configuration ---
 [tool.pytest.ini_options]
 testpaths = ["services", "pipelines", "evaluation", "infra", "semantic"]
+# Shared integration test helpers (infra/kafka_helpers.py) are importable from any test.
+pythonpath = ["infra"]
 # importlib mode: test files in different packages may share a name.
 addopts = "-ra --strict-markers --strict-config --import-mode=importlib"
 markers = [

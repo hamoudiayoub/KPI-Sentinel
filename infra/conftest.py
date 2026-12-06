@@ -89,6 +89,16 @@ def compose() -> Compose:
 
 
 @pytest.fixture(scope="session")
+def kafka_bootstrap(env: dict[str, str]) -> str:
+    """Bootstrap servers of the local cluster, from the host side."""
+    ports = (
+        env.get(f"KAFKA_{n}_PORT", default)
+        for n, default in ((1, "9092"), (2, "9094"), (3, "9096"))
+    )
+    return ",".join(f"localhost:{port}" for port in ports)
+
+
+@pytest.fixture(scope="session")
 def wait_ready() -> Callable[..., None]:
     return wait_until_ready
 
