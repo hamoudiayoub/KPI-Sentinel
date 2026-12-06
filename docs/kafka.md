@@ -61,6 +61,25 @@ Application topics are declared in [`infra/kafka/topics.yaml`](../infra/kafka/to
 | `sentinel.investigation.step.v1` | 6 | 7 days |
 | `sentinel.investigation.completed.v1` | 6 | 30 days |
 
+## Change data capture with Debezium
+
+Kafka Connect (`kafka-connect`, image `quay.io/debezium/connect:3.7.1.Final`) runs in distributed mode: connector configurations, offsets and statuses live in the replicated topics `_connect_configs`, `_connect_offsets` and `_connect_status`, so the container holds no state. The `connect-init` job applies every file of `infra/connect/connectors/` with `PUT /connectors/<name>/config`, which creates or updates a connector and is safe to repeat (`make connectors-apply`, `make connector-status`).
+
+The `atlas-erp` connector (`infra/connect/connectors/atlas-erp.json`) reads the WAL of the ERP through logical decoding:
+
+- **Publication and slot**: `pgoutput`, the publication `sentinel_pub` created by the migrations (the connector may not create or alter it), and the replication slot `sentinel_slot`. The slot remembers the last position the connector confirmed, so PostgreSQL keeps the WAL until it is read.
+- **Initial snapshot**: on first start, the connector reads every table in a consistent snapshot (`op: r`), then streams changes from the snapshot's position, so no change falls between the two.
+- **Topics**: one per table, `atlas.erp.<table>`, created by Connect (`topic.creation.*`) with replication factor 3.
+- **Messages**: JSON without embedded schema. The key is the primary key (`{"id": …}`); the value is the Debezium envelope `{before, after, source, op, ts_ms}`, with `op` `r` (snapshot), `c`, `u` or `d`, and `source` holding the transaction, the LSN and the commit time (`ts_ms`). Decimals are strings (`"129.50"`), so amounts stay exact; timestamps with time zone are ISO 8601 strings; dates are days since 1970-01-01.
+- **Deletes**: a `d` event (`before` set, `after` null) followed by a tombstone (same key, null value), which lets log compaction drop the key.
+- **Previous image**: `orders` and `inventory` use `REPLICA IDENTITY FULL`, so their updates carry the whole previous row (status transitions, stock before and after); other tables only carry their key in `before`.
+- **Heartbeat**: every 10 s the connector writes to `debezium.heartbeat`, a table it owns and that the publication includes. Without it, quiet periods would leave the slot unconfirmed and WAL would pile up on the source.
+- **Secrets**: the connector reads `${env:DEBEZIUM_DB_PASSWORD}` through Kafka's environment variable config provider; the password never appears in the connector configuration or in the Connect REST API.
+
+### Delivery guarantees
+
+Debezium delivers at least once. Connect commits source offsets periodically, after the records are acknowledged by Kafka (`acks=all`). After a crash, the connector restarts from the last committed offset and replays the changes since then: they appear twice in the topic, with the same LSN. A graceful stop commits the offsets first, so a planned restart normally produces no duplicate. Consumers therefore deduplicate on the LSN or apply changes idempotently (the silver `MERGE` keeps the latest LSN per key).
+
 ## Access
 
 | From | Bootstrap servers |
