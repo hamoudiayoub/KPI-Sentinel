@@ -20,6 +20,8 @@ dev = [
   "pytest-cov>=7",
   "pyyaml>=6",
   "testcontainers[postgres]>=4.15",
+  "check-jsonschema>=0.40",
+  "jsonschema>=4.25",
 ]
 
 [tool.uv]
@@ -63,7 +65,7 @@ known-first-party = ["sentinel_gen"]
 
 # --- pytest: shared configuration ---
 [tool.pytest.ini_options]
-testpaths = ["services", "pipelines", "evaluation", "infra"]
+testpaths = ["services", "pipelines", "evaluation", "infra", "semantic"]
 # importlib mode: test files in different packages may share a name.
 addopts = "-ra --strict-markers --strict-config --import-mode=importlib"
 markers = [

@@ -27,7 +27,7 @@ PROFILE     ?= core
 EXEC        := $(COMPOSE) exec $$([ -t 0 ] || echo -T)
 
 .PHONY: help lint test fmt \
-        lint-java lint-python lint-dbt lint-web \
+        lint-java lint-python lint-semantic lint-dbt lint-web \
         test-java test-python test-web test-integration \
         fmt-java fmt-python \
         up down ps logs reset psql-source psql-platform check-env seed gen
@@ -40,7 +40,7 @@ help: ## List the available targets
 
 ##@ Quality
 
-lint: lint-java lint-python lint-dbt lint-web ## Check formatting and quality of the whole repository
+lint: lint-java lint-python lint-semantic lint-dbt lint-web ## Check formatting and quality of the whole repository
 
 lint-java: ## Spotless (google-java-format) and Maven validation
 > $(MVN) spotless:check validate
@@ -48,6 +48,9 @@ lint-java: ## Spotless (google-java-format) and Maven validation
 lint-python: ## ruff: lint, then format --check
 > $(UV) run ruff check .
 > $(UV) run ruff format --check .
+
+lint-semantic: ## Validate the metric definitions: schema, metric tree, dimensions
+> $(UV) run python scripts/validate_semantic.py
 
 lint-dbt: ## sqlfluff on pipelines/dbt (skipped while the dbt project does not exist)
 > @if [ -f $(DBT_PROJECT) ]; then $(UV) run sqlfluff lint pipelines/dbt; \

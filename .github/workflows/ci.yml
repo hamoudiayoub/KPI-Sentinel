@@ -59,6 +59,7 @@ jobs:
               - pyproject.toml
               - uv.lock
               - '**/*.py'
+              - semantic/**
               - '**/pyproject.toml'
             dbt:
               - *shared
@@ -111,6 +112,8 @@ jobs:
         run: uv sync --locked
       - name: Lint
         run: make lint-python
+      - name: Validate the semantic layer
+        run: make lint-semantic
       - name: Test
         run: make test-python
 
