@@ -201,6 +201,63 @@ services:
       retries: 12
       start_period: 30s
 
+  # Kafka Connect with the Debezium connectors, in distributed mode: connector configs,
+  # offsets and statuses live in replicated Kafka topics, not on the container.
+  kafka-connect:
+    image: quay.io/debezium/connect:3.7.1.Final
+    restart: unless-stopped
+    profiles: [core, all]
+    networks: [sentinel]
+    depends_on:
+      kafka-1: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
+      flyway-source: { condition: service_completed_successfully }
+    environment:
+      BOOTSTRAP_SERVERS: kafka-1:29092,kafka-2:29092,kafka-3:29092
+      GROUP_ID: sentinel-connect
+      CONFIG_STORAGE_TOPIC: _connect_configs
+      OFFSET_STORAGE_TOPIC: _connect_offsets
+      STATUS_STORAGE_TOPIC: _connect_status
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 3
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 3
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 3
+      # Connector configs reference secrets as ${env:NAME}; values stay out of the configs.
+      # Connectors may tune their own producer (batching, compression).
+      CONNECT_CONNECTOR_CLIENT_CONFIG_OVERRIDE_POLICY: All
+      CONNECT_CONFIG_PROVIDERS: env
+      CONNECT_CONFIG_PROVIDERS_ENV_CLASS: org.apache.kafka.common.config.provider.EnvVarConfigProvider
+      DEBEZIUM_DB_PASSWORD: ${DEBEZIUM_DB_PASSWORD:?set DEBEZIUM_DB_PASSWORD in infra/compose/.env}
+      HEAP_OPTS: -Xms256m -Xmx640m
+    ports:
+      - "127.0.0.1:${KAFKA_CONNECT_PORT:-8083}:8083"
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8083/connectors > /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 40s
+
+  # Creates or updates the connectors of infra/connect/connectors/, then exits.
+  connect-init:
+    image: quay.io/debezium/connect:3.7.1.Final
+    profiles: [core, all]
+    networks: [sentinel]
+    depends_on:
+      kafka-connect: { condition: service_healthy }
+    entrypoint: ["bash", "/opt/connect-init/apply-connectors.sh", "http://kafka-connect:8083", "/opt/connect-init/connectors"]
+    volumes:
+      - ../connect/apply-connectors.sh:/opt/connect-init/apply-connectors.sh:ro
+      - ../connect/connectors:/opt/connect-init/connectors:ro
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
   # Simulated ERP activity: on first start it loads the reference data and 18 months of
   # history (a few minutes), then runs the live stream. Other commands: `make gen ARGS=...`.
   event-generator:

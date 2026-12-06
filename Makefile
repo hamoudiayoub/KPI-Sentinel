@@ -30,7 +30,8 @@ EXEC        := $(COMPOSE) exec $$([ -t 0 ] || echo -T)
         lint-java lint-python lint-semantic lint-dbt lint-web \
         test-java test-python test-web test-integration \
         fmt-java fmt-python \
-        up down ps logs reset psql-source psql-platform check-env seed gen
+        up down ps logs reset psql-source psql-platform check-env seed gen \
+        connectors-apply connector-status
 
 help: ## List the available targets
 > @awk 'BEGIN { FS = ":.*## "; printf "\nUsage: make <target>\n" } \
@@ -131,3 +132,13 @@ seed: check-env ## Load the ERP reference data (SEED=42; FORCE=1 replaces existi
 
 gen: check-env ## Run any event-generator command, e.g. make gen ARGS="fingerprint"
 > $(GENERATOR) $(ARGS)
+
+##@ Change data capture
+
+CONNECT_URL ?= http://localhost:$(or $(KAFKA_CONNECT_PORT),8083)
+
+connectors-apply: check-env ## Create or update the Kafka Connect connectors (idempotent)
+> $(COMPOSE) --profile core run --rm connect-init
+
+connector-status: ## Show the state of every connector and its tasks
+> @curl -fsS "$(CONNECT_URL)/connectors?expand=status" | python -m json.tool
