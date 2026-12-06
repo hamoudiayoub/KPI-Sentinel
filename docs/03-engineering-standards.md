@@ -128,7 +128,7 @@ Rules: at least one test per behavior; no database mocks; test data built with b
 - Pre-commit hooks (`.pre-commit-config.yaml`): whitespace and end-of-file fixes, YAML and JSON syntax, merge conflict markers, secret scanning (gitleaks), ruff lint and format, sqlfluff on `pipelines/dbt/`, and a Conventional Commits check on the commit message (commitizen).
 - Java formatting: Spotless with google-java-format; `make fmt` applies it and `make lint` checks it.
 - CI: path-filtered jobs and a single `ci-ok` aggregator job (see §2, Continuous integration).
-- Supply chain: Dependabot, gitleaks, Trivy, CodeQL.
+- Supply chain (`.github/workflows/security.yml`, `.github/dependabot.yml`): gitleaks on the whole history, Trivy on the repository and the built images (fails on fixable critical vulnerabilities), CodeQL on the code and the workflows, weekly grouped Dependabot updates. How to report a vulnerability: `SECURITY.md`.
 
 ### Hook installation
 
