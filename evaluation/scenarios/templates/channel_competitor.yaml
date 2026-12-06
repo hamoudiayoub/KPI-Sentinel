@@ -1,0 +1,10 @@
+type: channel_competitor
+description: >-
+  An online competitor opens in one city: the e-commerce points of sale of that city order
+  less, other channels and cities do not move.
+cause_type: business
+metric: net_revenue
+dimension_path: [region, city, channel]
+duration_days: [14, 28]
+parameters:
+  drop: {uniform: [0.3, 0.6]}

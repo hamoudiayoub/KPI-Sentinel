@@ -1,0 +1,14 @@
+type: pipeline_fault
+description: >-
+  A fault of the CDC pipeline, not of the business: either the ERP connector is paused (every
+  table stops flowing; changes arrive late, none is lost) or the changes of one table are
+  delivered twice. Triggered on the live stream by infra/connect/pipeline_fault.py, never by
+  the generator. The metric follows the table: order_count for orders, units_sold for lines.
+cause_type: data_quality
+metric: order_count
+dimension_path: []
+duration_days: [1, 1]
+calm_days: 1  # the pipeline recovers at once: no business to settle
+parameters:
+  mode: {choice: {pause: 0.5, duplicates: 0.5}}
+  table: {choice: {orders: 0.5, order_lines: 0.5}}

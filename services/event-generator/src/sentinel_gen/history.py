@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 
@@ -35,6 +35,9 @@ from sentinel_gen.demand import (
 )
 from sentinel_gen.logs import log
 from sentinel_gen.market import Market, load_market
+from sentinel_gen.scenarios.directory import load_directory
+from sentinel_gen.scenarios.effects import PlannedPromotion, PriceChange, ScenarioPlan
+from sentinel_gen.scenarios.model import Instance
 from sentinel_gen.simstate import ensure_sim_schema, write_clock
 
 logger = logging.getLogger(__name__)
@@ -80,12 +83,20 @@ class PricePlan:
 
 
 def plan_prices(
-    config: MarketConfig, market: Market, start: date, end: date, seed: int
+    config: MarketConfig,
+    market: Market,
+    start: date,
+    end: date,
+    seed: int,
+    scenario_changes: Sequence[PriceChange] = (),
 ) -> PricePlan:
-    """Opening price of every product at `start`, then a few increases, mostly in January."""
+    """Opening price of every product at `start`, then a few increases, mostly in January.
+
+    Scenario price changes come on top; on the same day and product they win over a random one.
+    """
     rng = np.random.default_rng([seed, 3])
     current = market.product_price_cents.copy()
-    events: list[tuple[date, int, int]] = []
+    events: list[tuple[date, int, int, float]] = []  # (day, product, priority, factor)
     span = (end - start).days
     januaries = [d for d in days(start, end) if d.month == 1 and 2 <= d.day <= 15]
     for index in range(market.products):
@@ -95,8 +106,11 @@ def plan_prices(
             else:
                 day = start + timedelta(days=int(rng.integers(1, span)))
             increase = 1 + float(rng.uniform(0.02, 0.08))
-            events.append((day, index, increase))
-    events.sort(key=lambda e: (e[0], e[1]))
+            events.append((day, index, 1, increase))
+    for change in scenario_changes:
+        if start <= change.day < end:
+            events.extend((change.day, int(i), 0, change.factor) for i in change.products)
+    events.sort(key=lambda e: e[:3])
 
     rows = [
         (i + 1, int(market.product_ids[i]), start.isoformat(), cents(current[i : i + 1])[0])
@@ -104,7 +118,7 @@ def plan_prices(
     ]
     changes: dict[date, list[tuple[int, int]]] = {}
     seen: set[tuple[date, int]] = set()
-    for day, index, increase in events:
+    for day, index, _, increase in events:
         if (day, index) in seen:  # one change per product and day
             continue
         seen.add((day, index))
@@ -128,9 +142,17 @@ class PromotionPlan:
 
 
 def plan_promotions(
-    config: MarketConfig, market: Market, start: date, end: date, seed: int
+    config: MarketConfig,
+    market: Market,
+    start: date,
+    end: date,
+    seed: int,
+    scenario_promotions: Sequence[PlannedPromotion] = (),
 ) -> PromotionPlan:
-    """A few promotions a month on popular products, sometimes limited to one channel."""
+    """A few promotions a month on popular products, sometimes limited to one channel.
+
+    Scenario promotions follow, one row per product, in every channel.
+    """
     rng = np.random.default_rng([seed, 4])
     months = (end.year - start.year) * 12 + end.month - start.month
     count = round(months * config.demand.history.promotions_per_month)
@@ -152,6 +174,18 @@ def plan_promotions(
                 f"{pct:.2f}",
             )
         )
+    for planned in scenario_promotions:
+        for index in planned.products:
+            rows.append(
+                (
+                    len(rows) + 1,
+                    int(market.product_ids[index]),
+                    None,
+                    planned.starts_on.isoformat(),
+                    planned.ends_on.isoformat(),
+                    f"{planned.discount_pct:.2f}",
+                )
+            )
     product_index = {int(pid): i for i, pid in enumerate(market.product_ids)}
     by_day: dict[date, Promotions] = {}
     for day in days(start, end):
@@ -207,8 +241,9 @@ def generate_history(
     scale: float,
     prices: PricePlan,
     promotions: PromotionPlan,
+    scenarios: ScenarioPlan | None = None,
 ) -> Iterator[Batch]:
-    model = DemandModel(config, calendar, market)
+    model = DemandModel(config, calendar, market, scenarios)
     cutoff = epoch(end)
     current_prices = market.product_price_cents.copy()
     batch: Batch | None = None
@@ -227,13 +262,17 @@ def generate_history(
         placed = model.place_times(rng, day, len(customers))
         rng.shuffle(customers)  # orders are sorted by time; customers in random order
         channels = market.customer_channel[customers]
-        lines = model.basket(rng, day, channels, current_prices, promotions.by_day[day])
-        schedule = model.lifecycle(rng, placed, market.customer_lead_days[customers])
+        warehouses = market.customer_warehouse[customers]
+        lines = model.basket(rng, day, channels, current_prices, promotions.by_day[day], warehouses)
+        schedule = model.lifecycle(
+            rng, placed, market.customer_lead_days[customers], warehouses, day
+        )
         order_ids = [str(uuid.UUID(bytes=rng.bytes(16), version=4)) for _ in customers]
         _append_day(
             batch,
             model,
             rng,
+            day,
             market,
             customers,
             channels,
@@ -256,6 +295,7 @@ def _append_day(
     batch: Batch,
     model: DemandModel,
     rng: np.random.Generator,
+    day: date,
     market: Market,
     customers: np.ndarray,
     channels: np.ndarray,
@@ -316,7 +356,7 @@ def _append_day(
             )
         )  # fmt: skip
 
-    line_index, quantity, returned_at, reason = model.returns(rng, lines, at["delivered_at"])
+    line_index, quantity, returned_at, reason = model.returns(rng, lines, at["delivered_at"], day)
     net_unit = (lines.gross_cents - lines.discount_cents) // lines.quantity
     amounts = cents(net_unit[line_index] * quantity)
     returned = to_iso(returned_at)
@@ -352,7 +392,9 @@ def backfill(
     scale: float,
     end: date,
     force: bool,
+    scenarios: Sequence[Instance] = (),
 ) -> dict[str, int]:
+    """Loads the history; `scenarios` are applied where their window falls inside it."""
     start = months_before(end, months)
     if not calendar.covers(start, end):
         raise ValueError(f"the calendar does not cover {start} to {end}")
@@ -393,15 +435,20 @@ def backfill(
                 dtype=np.int64,
             ),
         )
-    prices = plan_prices(config, market, start, end, seed)
-    promotions = plan_promotions(config, market, start, end, seed)
+    plan = (
+        ScenarioPlan(config, market, load_directory(conn), list(scenarios)) if scenarios else None
+    )
+    prices = plan_prices(config, market, start, end, seed, plan.price_changes() if plan else ())
+    promotions = plan_promotions(
+        config, market, start, end, seed, plan.promotions() if plan else ()
+    )
     with conn.transaction():
         db.copy_rows_with_ids(conn, "price_changes", PRICE_COLUMNS, prices.rows)
         db.copy_rows_with_ids(conn, "promotions", PROMOTION_COLUMNS, promotions.rows)
 
     totals = dict.fromkeys(("orders", "order_lines", "deliveries", "returns"), 0)
     for batch in generate_history(
-        config, calendar, market, start, end, seed, scale, prices, promotions
+        config, calendar, market, start, end, seed, scale, prices, promotions, plan
     ):
         with conn.transaction():
             totals["orders"] += db.copy_rows(conn, "orders", ORDER_COLUMNS, batch.orders)
@@ -433,6 +480,7 @@ def backfill(
         )
     totals["price_changes"] = len(prices.rows)
     totals["promotions"] = len(promotions.rows)
+    totals["scenarios"] = sum(start <= i.window.start and i.window.end <= end for i in scenarios)
     log(logger, "history loaded", start=start.isoformat(), end=end.isoformat(), seed=seed,
         scale=scale, seconds=round(time.monotonic() - began, 1), **totals)  # fmt: skip
     return totals

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from typing import Protocol
 
 import numpy as np
 
@@ -68,11 +69,54 @@ class Schedule:
     delivered_fraction: np.ndarray  # share of the ordered units that is delivered
 
 
+@dataclass
+class DayEffects:
+    """Knobs of the demand model for one day. Scenarios turn them; neutral values change nothing.
+
+    Warehouse arrays are indexed by warehouse id. Each day draws from its own generator, so a
+    scenario changes the days of its window and leaves every other day as it would have been.
+    """
+
+    order_rate: np.ndarray  # (C,) multiplier of each point of sale's order rate
+    category_lines: np.ndarray  # (K,) multiplier of the lines of each category
+    unavailable: dict[int, np.ndarray]  # warehouse id -> (P,) True when out of stock
+    late_rate: np.ndarray  # (W,) probability that a delivery is late
+    extra_delay_days: np.ndarray  # (W,) days added to a late delivery
+    cancellation_rate: np.ndarray  # (W,) probability that an order is cancelled
+    return_rate: np.ndarray  # (P,) share of delivered lines of a product that come back
+
+    @staticmethod
+    def neutral(config: MarketConfig, market: Market) -> DayEffects:
+        warehouses = int(market.customer_warehouse.max()) + 1
+        lifecycle = config.demand.lifecycle
+        return DayEffects(
+            order_rate=np.ones(market.customers),
+            category_lines=np.ones(len(config.categories)),
+            unavailable={},
+            late_rate=np.full(warehouses, lifecycle.late_delivery_rate),
+            extra_delay_days=np.zeros(warehouses, dtype=np.int64),
+            cancellation_rate=np.full(warehouses, lifecycle.cancellation_rate),
+            return_rate=np.full(market.products, lifecycle.return_rate),
+        )
+
+
+class EffectSource(Protocol):
+    def effects(self, day: date) -> DayEffects: ...
+
+
 class DemandModel:
-    def __init__(self, config: MarketConfig, calendar: Calendar, market: Market) -> None:
+    def __init__(
+        self,
+        config: MarketConfig,
+        calendar: Calendar,
+        market: Market,
+        scenarios: EffectSource | None = None,
+    ) -> None:
         self.config = config
         self.calendar = calendar
         self.market = market
+        self.scenarios = scenarios
+        self.neutral = DayEffects.neutral(config, market)
         demand = config.demand
         profiles = [config.channels[c] for c in CHANNELS]
         self.orders_per_day = np.array([p.orders_per_day for p in profiles])
@@ -93,6 +137,9 @@ class DemandModel:
         self.products_by_category = [
             np.flatnonzero(market.product_category == k) for k in range(len(keys))
         ]
+
+    def effects(self, day: date) -> DayEffects:
+        return self.neutral if self.scenarios is None else self.scenarios.effects(day)
 
     # --- How many orders -------------------------------------------------------------
 
@@ -121,6 +168,7 @@ class DemandModel:
             self.orders_per_day[channel]
             * self.market.customer_size
             * self.channel_factors(day)[channel]
+            * self.effects(day).order_rate
         )
 
     def daily_orders(self, rng: np.random.Generator, day: date, scale: float) -> np.ndarray:
@@ -137,7 +185,7 @@ class DemandModel:
         doy = day.timetuple().tm_yday
         season = 1 + self.season_amplitude * np.cos(2 * np.pi * (doy - self.season_peak) / 365.25)
         ramadan = 1 + self.ramadan_uplift if self.calendar.is_ramadan(day) else 1.0
-        per_category = self.category_weights * season * ramadan
+        per_category = self.category_weights * season * ramadan * self.effects(day).category_lines
         return self.lines_per_order[:, None] * per_category[None, :]
 
     def basket(
@@ -147,8 +195,13 @@ class DemandModel:
         channels: np.ndarray,
         prices_cents: np.ndarray,
         promotions: Promotions,
+        warehouses: np.ndarray | None = None,
     ) -> Lines:
-        """Lines of a batch of orders; `channels` gives the channel index of each order."""
+        """Lines of a batch of orders; `channels` gives the channel index of each order.
+
+        With `warehouses` (the warehouse id of each order), products out of stock in an
+        order's warehouse are not drawn: the customer picks another product of the category.
+        """
         means = self.line_means(day)
         counts = rng.poisson(means[channels])  # (N, K)
         empty = np.flatnonzero(counts.sum(axis=1) == 0)
@@ -158,19 +211,20 @@ class DemandModel:
         uplift = self.config.demand.promotion_uplift
         order_parts: list[np.ndarray] = []
         product_parts: list[np.ndarray] = []
+        unavailable = {} if warehouses is None else self.effects(day).unavailable
         for channel in range(len(CHANNELS)):
-            orders = np.flatnonzero(channels == channel)
-            if not len(orders):
-                continue
             boost = np.where(promotions.pct[channel] > 0, uplift, 1.0)
-            for k, members in enumerate(self.products_by_category):
-                per_order = counts[orders, k]
-                total = int(per_order.sum())
-                if not total:
-                    continue
-                weights = self.market.popularity[members] * boost[members]
-                product_parts.append(rng.choice(members, size=total, p=weights / weights.sum()))
-                order_parts.append(np.repeat(orders, per_order))
+            for available, orders in self._stock_groups(
+                channels == channel, warehouses, unavailable
+            ):
+                for k, members in enumerate(self.products_by_category):
+                    per_order = counts[orders, k]
+                    total = int(per_order.sum())
+                    if not total:
+                        continue
+                    weights = self.market.popularity[members] * boost[members] * available[members]
+                    product_parts.append(rng.choice(members, size=total, p=weights / weights.sum()))
+                    order_parts.append(np.repeat(orders, per_order))
         order = np.concatenate(order_parts)
         product = np.concatenate(product_parts)
         draws = 1 + rng.poisson(self.units_per_line[channels[order]] - 1)
@@ -204,6 +258,28 @@ class DemandModel:
             promotion_id=promotions.promotion_id[line_channel, product],
         )
 
+    def _stock_groups(
+        self,
+        in_channel: np.ndarray,
+        warehouses: np.ndarray | None,
+        unavailable: dict[int, np.ndarray],
+    ) -> list[tuple[np.ndarray, np.ndarray]]:
+        """Orders of a channel grouped by what they can get: (availability, order indexes).
+
+        Without a stock-out, all the orders of the channel form one group that can get every
+        product, so the draws are the same as if stock were never looked at.
+        """
+        everything = np.ones(self.market.products)
+        if warehouses is None or not unavailable:
+            return [(everything, np.flatnonzero(in_channel))]
+        groups = [
+            ((~out).astype(float), np.flatnonzero(in_channel & (warehouses == warehouse)))
+            for warehouse, out in sorted(unavailable.items())
+        ]
+        elsewhere = in_channel & ~np.isin(warehouses, list(unavailable))
+        groups.append((everything, np.flatnonzero(elsewhere)))
+        return [(available, orders) for available, orders in groups if len(orders)]
+
     # --- When ------------------------------------------------------------------------
 
     def place_times(self, rng: np.random.Generator, day: date, count: int) -> np.ndarray:
@@ -224,13 +300,22 @@ class DemandModel:
         return np.sort(epoch(day) + local - self.calendar.utc_offset(day) * HOUR)
 
     def lifecycle(
-        self, rng: np.random.Generator, placed: np.ndarray, lead_days: np.ndarray
+        self,
+        rng: np.random.Generator,
+        placed: np.ndarray,
+        lead_days: np.ndarray,
+        warehouses: np.ndarray | None = None,
+        day: date | None = None,
     ) -> Schedule:
-        """Confirmation, cancellation, shipping and delivery times of a batch of orders."""
+        """Confirmation, cancellation, shipping and delivery times of a batch of orders.
+
+        With `warehouses` and the order `day`, delivery problems of a warehouse apply.
+        """
         n = len(placed)
-        rates = self.config.demand.lifecycle
+        effects = self.neutral if warehouses is None or day is None else self.effects(day)
+        served_by = np.zeros(n, dtype=np.int64) if warehouses is None else warehouses
         confirmed = placed + rng.integers(15 * 60, 3 * HOUR, n)
-        cancelled_mask = rng.random(n) < rates.cancellation_rate
+        cancelled_mask = rng.random(n) < effects.cancellation_rate[served_by]
         cancelled = np.where(cancelled_mask, placed + rng.integers(30 * 60, 20 * HOUR, n), NONE)
         confirmed = np.where(cancelled_mask & (confirmed >= cancelled), NONE, confirmed)
 
@@ -240,12 +325,14 @@ class DemandModel:
         ship_day = placed_local_day + 1
         ship_day += ((ship_day + 3) % 7 == 6).astype(np.int64)  # epoch day 0 was a Thursday
         shipped = ship_day * DAY + rng.integers(6 * HOUR, 10 * HOUR, n) - offset
-        late = rng.random(n) < rates.late_delivery_rate
-        delay = lead_days + np.where(late, rng.integers(1, 3, n), 0)
+        late = rng.random(n) < effects.late_rate[served_by]
+        delay = lead_days + np.where(
+            late, rng.integers(1, 3, n) + effects.extra_delay_days[served_by], 0
+        )
         delivered = (ship_day + delay) * DAY + rng.integers(9 * HOUR, 18 * HOUR, n) - offset
         promised = (ship_day + lead_days) * DAY
 
-        partial = rng.random(n) < rates.partial_delivery_rate
+        partial = rng.random(n) < self.config.demand.lifecycle.partial_delivery_rate
         fraction = np.where(partial, rng.uniform(0.85, 0.99, n), 1.0)
         never_shipped = cancelled_mask
         return Schedule(
@@ -258,13 +345,13 @@ class DemandModel:
         )
 
     def returns(
-        self, rng: np.random.Generator, lines: Lines, delivered_at: np.ndarray
+        self, rng: np.random.Generator, lines: Lines, delivered_at: np.ndarray, day: date
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Returned lines: (line index, quantity, returned_at, reason index)."""
+        """Returned lines of orders placed on `day`: (line index, quantity, returned_at, reason)."""
         line_delivered = delivered_at[lines.order]
+        rate = self.effects(day).return_rate[lines.product]
         candidates = np.flatnonzero(
-            (line_delivered != NONE)
-            & (rng.random(len(lines.order)) < self.config.demand.lifecycle.return_rate)
+            (line_delivered != NONE) & (rng.random(len(lines.order)) < rate)
         )
         quantity = np.maximum(1, rng.binomial(lines.quantity[candidates], 0.3))
         returned_at = line_delivered[candidates] + rng.integers(DAY, 10 * DAY, len(candidates))

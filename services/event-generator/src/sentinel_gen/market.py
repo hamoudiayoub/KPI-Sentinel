@@ -21,10 +21,13 @@ class Market:
     customer_channel: np.ndarray  # (C,) index into CHANNELS
     customer_warehouse: np.ndarray  # (C,) warehouse id
     customer_rep: np.ndarray  # (C,) sales rep id, 0 when unassigned
+    customer_city: np.ndarray  # (C,) city id
+    customer_region: np.ndarray  # (C,) region id
     customer_lead_days: np.ndarray  # (C,) delivery lead time in days
     customer_size: np.ndarray  # (C,) relative size, mean 1
     product_ids: np.ndarray  # (P,) int
     product_category: np.ndarray  # (P,) index into config.categories
+    product_brand: np.ndarray  # (P,) brand id
     product_price_cents: np.ndarray  # (P,) list price when loaded
     popularity: np.ndarray  # (P,) selection weight, sums to 1 within each category
 
@@ -41,16 +44,16 @@ def build_market(
     config: MarketConfig,
     seed: int,
     customers: list[tuple[int, str, int, int | None, int]],
-    products: list[tuple[int, int, int]],
-    city_extra_lead: dict[int, int],
-    warehouse_lead: dict[int, int],
-    customer_city: list[int],
+    products: list[tuple[int, int, int, int]],
+    cities: list[tuple[int, int]],
 ) -> Market:
     """Builds the market arrays.
 
     customers: (id, channel, warehouse_id, sales_rep_id, city_id) rows;
-    products: (id, category_id, price_cents) rows.
+    products: (id, category_id, price_cents, brand_id) rows; cities: (id, region_id) rows.
     """
+    city_extra_lead, warehouse_lead = _lead_tables(config, cities)
+    city_region = dict(cities)
     channel_index = {channel: i for i, channel in enumerate(CHANNELS)}
     sigma = config.demand.customer_size_sigma
     size_rng = np.random.default_rng([seed, 101])
@@ -70,15 +73,15 @@ def build_market(
         customer_channel=np.array([channel_index[c[1]] for c in customers]),
         customer_warehouse=np.array([c[2] for c in customers]),
         customer_rep=np.array([c[3] or 0 for c in customers]),
+        customer_city=np.array([c[4] for c in customers]),
+        customer_region=np.array([city_region[c[4]] for c in customers]),
         customer_lead_days=np.array(
-            [
-                warehouse_lead[c[2]] + city_extra_lead[city]
-                for c, city in zip(customers, customer_city, strict=True)
-            ]
+            [warehouse_lead[c[2]] + city_extra_lead[c[4]] for c in customers]
         ),
         customer_size=sizes,
         product_ids=np.array([p[0] for p in products]),
         product_category=category,
+        product_brand=np.array([p[3] for p in products]),
         product_price_cents=np.array([p[2] for p in products], dtype=np.int64),
         popularity=popularity,
     )
@@ -101,9 +104,7 @@ def market_from_reference(config: MarketConfig, data: ReferenceData, seed: int) 
         index = COLUMNS[table].index(name)
         return [row[index] for row in data.tables[table]]
 
-    city_extra, warehouse_lead = _lead_tables(
-        config, list(zip(col("cities", "id"), col("cities", "region_id"), strict=True))
-    )
+    cities = list(zip(col("cities", "id"), col("cities", "region_id"), strict=True))
     customers = list(
         zip(
             col("customers", "id"),
@@ -115,32 +116,28 @@ def market_from_reference(config: MarketConfig, data: ReferenceData, seed: int) 
         )
     )
     products = [
-        (pid, cat, round(float(price) * 100))
-        for pid, cat, price in zip(
+        (pid, cat, round(float(price) * 100), brand)
+        for pid, cat, price, brand in zip(
             col("products", "id"),
             col("products", "category_id"),
             col("products", "list_price"),
+            col("products", "brand_id"),
             strict=True,
         )
     ]
-    return build_market(
-        config, seed, customers, products, city_extra, warehouse_lead, [c[4] for c in customers]
-    )
+    return build_market(config, seed, customers, products, cities)
 
 
 def load_market(conn: psycopg.Connection, config: MarketConfig, seed: int) -> Market:
     cities = conn.execute("SELECT id, region_id FROM erp.cities ORDER BY id").fetchall()
-    city_extra, warehouse_lead = _lead_tables(config, cities)
     customers = conn.execute(
         "SELECT id, channel, warehouse_id, sales_rep_id, city_id FROM erp.customers "
         "WHERE closed_on IS NULL ORDER BY id"
     ).fetchall()
     products = conn.execute(
-        "SELECT id, category_id, (list_price * 100)::bigint FROM erp.products "
+        "SELECT id, category_id, (list_price * 100)::bigint, brand_id FROM erp.products "
         "WHERE is_active ORDER BY id"
     ).fetchall()
     if not customers or not products:
         raise RuntimeError("the ERP has no reference data: run `sentinel-gen seed` first")
-    return build_market(
-        config, seed, customers, products, city_extra, warehouse_lead, [c[4] for c in customers]
-    )
+    return build_market(config, seed, customers, products, cities)

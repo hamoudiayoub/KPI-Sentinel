@@ -1,0 +1,13 @@
+type: delivery_delay
+description: >-
+  A warehouse delivers a large share of its orders late, by several days, and its customers
+  cancel more often. The window applies to orders placed in it; their deliveries land one to
+  four days later.
+cause_type: business
+metric: on_time_delivery_rate
+dimension_path: [warehouse]
+duration_days: [7, 14]
+parameters:
+  late_share: {uniform: [0.4, 0.8]}
+  extra_days: {integers: [1, 3]}
+  cancellation_rate: {uniform: [0.08, 0.15]}

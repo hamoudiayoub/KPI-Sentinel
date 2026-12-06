@@ -1,0 +1,11 @@
+type: stockout
+description: >-
+  A brand, or its best-selling SKU, is out of stock in one warehouse. Customers of that
+  warehouse buy other products of the same category instead, so the brand's sales there fall
+  to zero (or by the SKU's share) while the category holds up.
+cause_type: business
+metric: units_sold
+dimension_path: [warehouse, brand]
+duration_days: [7, 21]
+parameters:
+  level: {choice: {brand: 0.6, product: 0.4}}

@@ -5,6 +5,11 @@ steps that fall due (confirmation, cancellation, shipping with its stock movemen
 returns), restocks, sometimes changes a price or starts a promotion, creates the new orders,
 and moves the persisted clock to t1. A restart therefore resumes exactly at t1: no gap,
 no duplicate, and a stop never leaves a partial tick behind.
+
+Scenario instances whose window falls in live time bend the demand model like in the
+backfill; their catalog and stock changes (price increase and withdrawal, the promotion a
+promo_end instance ends, stock-outs) are written when simulated time reaches them, so the
+ERP shows them as they happen. Those writes are idempotent, so a restart replays nothing.
 """
 
 from __future__ import annotations
@@ -14,6 +19,7 @@ import math
 import threading
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 
@@ -38,6 +44,9 @@ from sentinel_gen.demand import (
 )
 from sentinel_gen.logs import log
 from sentinel_gen.market import Market, load_market
+from sentinel_gen.scenarios.directory import load_directory
+from sentinel_gen.scenarios.effects import ScenarioPlan
+from sentinel_gen.scenarios.model import Instance
 from sentinel_gen.simstate import ensure_sim_schema, read_clock, write_clock
 
 logger = logging.getLogger(__name__)
@@ -60,6 +69,13 @@ SCHEDULE_COLUMNS = (
     "order_id", "confirm_at", "cancel_at", "ship_at", "deliver_at", "promised_on",
     "delivered_units",
 )  # fmt: skip
+
+
+def _pairs(stockouts: dict[int, np.ndarray]) -> tuple[list[int], list[int]]:
+    """(warehouse ids, product ids) of every product out of stock, as parallel lists."""
+    warehouses = [w for w, products in stockouts.items() for _ in products]
+    products = [int(p) for ps in stockouts.values() for p in ps]
+    return warehouses, products
 
 
 def parse_duration(text: str) -> int:
@@ -117,6 +133,7 @@ class LiveSimulator:
         config: MarketConfig,
         calendar: Calendar,
         options: LiveOptions,
+        scenarios: Sequence[Instance] = (),
     ) -> None:
         self.conn = conn
         self.config = config
@@ -124,7 +141,13 @@ class LiveSimulator:
         self.options = options
         ensure_sim_schema(conn)
         self.market: Market = load_market(conn, config, options.seed)
-        self.model = DemandModel(config, calendar, self.market)
+        # Instances already over when the stream starts belong to the backfilled history.
+        live_from = self.local_day(read_clock(conn) or epoch(config.demand.history.end))
+        ahead = [i for i in scenarios if i.window.end > live_from]
+        self.plan = (
+            ScenarioPlan(config, self.market, load_directory(conn), ahead) if ahead else None
+        )
+        self.model = DemandModel(config, calendar, self.market, self.plan)
         self.product_index = {int(p): i for i, p in enumerate(self.market.product_ids)}
         self._cache_day: date | None = None
         self._prices = self.market.product_price_cents.copy()
@@ -202,7 +225,9 @@ class LiveSimulator:
             counts = result.counts
             counts.update(self._apply_lifecycle(rng, t1))
             counts["return_created"] = self._apply_returns(t1)
-            counts["restock"] = self._restock(t1 - t0)
+            stockouts = self.plan.stockouts(self.local_day(t0)) if self.plan else {}
+            counts["restock"] = self._restock(t1 - t0, stockouts)
+            counts["stockout"] = self._hold_stockouts(stockouts)
             counts.update(self._catalog_changes(rng, t0, t1))
             orders, lines, expected = self._new_orders(rng, t0, t1)
             counts["order_created"], counts["order_line_created"] = orders, lines
@@ -300,15 +325,16 @@ class LiveSimulator:
     def _decide_returns(self, rng: np.random.Generator, orders: list[uuid.UUID]) -> None:
         lines = self.conn.execute(
             "SELECT l.order_id, l.product_id, l.quantity, l.gross_amount - l.discount_amount,"
-            " extract(epoch FROM o.delivered_at)::bigint"
+            " extract(epoch FROM o.delivered_at)::bigint, extract(epoch FROM o.placed_at)::bigint"
             " FROM erp.order_lines l JOIN erp.orders o ON o.id = l.order_id"
             " WHERE l.order_id = ANY(%s) ORDER BY l.order_id, l.line_number",
             (orders,),
         ).fetchall()
-        rate = self.config.demand.lifecycle.return_rate
         pending = []
-        for order_id, product_id, quantity, net, delivered_at in lines:
-            if rng.random() >= rate:
+        for order_id, product_id, quantity, net, delivered_at, placed_at in lines:
+            # Like the metric, a return belongs to the day its order was placed.
+            rates = self.model.effects(self.local_day(placed_at)).return_rate
+            if rng.random() >= rates[self.product_index[int(product_id)]]:
                 continue
             returned = max(1, int(rng.binomial(quantity, 0.3)))
             amount = round(float(net) * 100) // quantity * returned
@@ -336,16 +362,80 @@ class LiveSimulator:
         )
         return cur.rowcount
 
-    def _restock(self, seconds: int) -> int:
-        """Low stock is replenished after about six simulated hours on average."""
+    def _restock(self, seconds: int, stockouts: dict[int, np.ndarray]) -> int:
+        """Low stock is replenished after about six simulated hours on average.
+
+        Products out of stock because of a scenario wait for the end of its window.
+        """
         probability = min(1.0, seconds / (6 * HOUR))
+        warehouses, products = _pairs(stockouts)
         cur = self.conn.execute(
             "UPDATE erp.inventory SET quantity_on_hand = quantity_on_hand"
             " + 500 + floor(random() * 1000)::int"
-            " WHERE quantity_on_hand < reorder_point AND random() < %s",
-            (probability,),
+            " WHERE quantity_on_hand < reorder_point AND random() < %s"
+            " AND (warehouse_id, product_id) NOT IN"
+            "  (SELECT * FROM unnest(%s::int[], %s::int[]))",
+            (probability, warehouses, products),
         )
         return cur.rowcount
+
+    def _hold_stockouts(self, stockouts: dict[int, np.ndarray]) -> int:
+        """Empties the stock of scenario stock-outs; a no-op once it is empty."""
+        if not stockouts:
+            return 0
+        warehouses, products = _pairs(stockouts)
+        return self.conn.execute(
+            "UPDATE erp.inventory SET quantity_on_hand = 0"
+            " WHERE (warehouse_id, product_id) IN (SELECT * FROM unnest(%s::int[], %s::int[]))"
+            " AND quantity_on_hand <> 0",
+            (warehouses, products),
+        ).rowcount
+
+    def _scenario_catalog(self, day: date) -> int:
+        """Scenario price changes and promotions due by `day`, each written once."""
+        if self.plan is None:
+            return 0
+        written = 0
+        for change in self.plan.price_changes():
+            if change.day > day:
+                continue
+            for index in change.products:
+                price = int(round(self._prices[index] * change.factor / 5) * 5)
+                product_id = int(self.market.product_ids[index])
+                if self._change_price(product_id, change.day, price):
+                    self._prices[index] = price
+                    written += 1
+        for promotion in self.plan.promotions():
+            if not promotion.starts_on <= day <= promotion.ends_on:
+                continue
+            for index in promotion.products:
+                written += self.conn.execute(
+                    "INSERT INTO erp.promotions (product_id, channel, starts_on, ends_on,"
+                    " discount_pct) SELECT %(p)s, NULL, %(s)s, %(e)s, %(pct)s"
+                    " WHERE NOT EXISTS (SELECT 1 FROM erp.promotions WHERE product_id = %(p)s"
+                    " AND starts_on = %(s)s AND ends_on = %(e)s AND channel IS NULL)",
+                    {
+                        "p": int(self.market.product_ids[index]),
+                        "s": promotion.starts_on,
+                        "e": promotion.ends_on,
+                        "pct": promotion.discount_pct,
+                    },
+                ).rowcount
+        return written
+
+    def _change_price(self, product_id: int, day: date, price: int) -> bool:
+        """Records a price change and applies it, unless one exists for that product and day."""
+        text = cents(np.array([price]))[0]
+        inserted = self.conn.execute(
+            "INSERT INTO erp.price_changes (product_id, effective_from, list_price)"
+            " VALUES (%s, %s, %s) ON CONFLICT (product_id, effective_from) DO NOTHING",
+            (product_id, day, text),
+        ).rowcount
+        if inserted:
+            self.conn.execute(
+                "UPDATE erp.products SET list_price = %s WHERE id = %s", (text, product_id)
+            )
+        return bool(inserted)
 
     def _catalog_changes(self, rng: np.random.Generator, t0: int, t1: int) -> dict[str, int]:
         """Occasional price increases and new promotions, at the history's average pace."""
@@ -354,21 +444,15 @@ class LiveSimulator:
         history = self.config.demand.history
         price_rate = history.price_increases_per_product * self.market.products / 365
         promotion_rate = history.promotions_per_month * 12 / 365
-        price_changes = promotions = 0
+        price_changes = promotions = scenario_changes = 0
+        if self._cache_day != day:
+            # Scenario changes first: on the same product and day they win over a random one.
+            self.refresh_catalog(day)
+            scenario_changes = self._scenario_catalog(day)
         for _ in range(int(rng.poisson(price_rate * fraction))):
             index = int(rng.integers(self.market.products))
             price = int(round(self._prices[index] * float(rng.uniform(1.02, 1.08)) / 5) * 5)
-            product_id = int(self.market.product_ids[index])
-            inserted = self.conn.execute(
-                "INSERT INTO erp.price_changes (product_id, effective_from, list_price)"
-                " VALUES (%s, %s, %s) ON CONFLICT (product_id, effective_from) DO NOTHING",
-                (product_id, day, cents(np.array([price]))[0]),
-            ).rowcount
-            if inserted:
-                self.conn.execute(
-                    "UPDATE erp.products SET list_price = %s WHERE id = %s",
-                    (cents(np.array([price]))[0], product_id),
-                )
+            if self._change_price(int(self.market.product_ids[index]), day, price):
                 self._prices[index] = price
                 price_changes += 1
         popularity = self.market.popularity / self.market.popularity.sum()
@@ -387,9 +471,13 @@ class LiveSimulator:
                 ),
             )
             promotions += 1
-        if promotions or self._cache_day != day:
+        if promotions or scenario_changes:
             self.refresh_catalog(day)
-        return {"price_change": price_changes, "promotion_created": promotions}
+        return {
+            "price_change": price_changes,
+            "promotion_created": promotions,
+            "scenario_change": scenario_changes,
+        }
 
     def _new_orders(self, rng: np.random.Generator, t0: int, t1: int) -> tuple[int, int, float]:
         orders = lines = 0
@@ -416,8 +504,11 @@ class LiveSimulator:
     ) -> tuple[int, int]:
         market = self.market
         channels = market.customer_channel[customers]
-        basket = self.model.basket(rng, day, channels, self._prices, self._promotions)
-        schedule = self.model.lifecycle(rng, placed, market.customer_lead_days[customers])
+        warehouses = market.customer_warehouse[customers]
+        basket = self.model.basket(rng, day, channels, self._prices, self._promotions, warehouses)
+        schedule = self.model.lifecycle(
+            rng, placed, market.customer_lead_days[customers], warehouses, day
+        )
         order_ids = [uuid.UUID(bytes=rng.bytes(16), version=4) for _ in customers]
         placed_iso = to_iso(placed)
         order_rows = [

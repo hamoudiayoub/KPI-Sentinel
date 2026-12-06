@@ -1,0 +1,10 @@
+type: returns_spike
+description: >-
+  A quality problem on a brand's products of one category: a multiple of the usual share of
+  delivered lines comes back. Returns are attributed to the order date, like the metric.
+cause_type: business
+metric: return_rate
+dimension_path: [category, brand]
+duration_days: [7, 14]
+parameters:
+  factor: {uniform: [3.0, 6.0]}

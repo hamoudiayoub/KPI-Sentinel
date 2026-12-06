@@ -1,0 +1,12 @@
+type: price_increase
+description: >-
+  The list prices of a whole category go up. Demand reacts with a constant price elasticity:
+  the number of lines of that category falls by (1 + increase) ^ -elasticity. The increase is
+  withdrawn when the window ends.
+cause_type: business
+metric: units_sold
+dimension_path: [category]
+duration_days: [14, 28]
+parameters:
+  increase: {uniform: [0.08, 0.2]}
+  elasticity: {uniform: [1.2, 2.5]}

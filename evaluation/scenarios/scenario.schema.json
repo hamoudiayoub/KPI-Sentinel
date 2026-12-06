@@ -1,0 +1,520 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hamoudiayoub/KPI-Sentinel/evaluation/scenarios/scenario.schema.json",
+  "title": "Scenario instance",
+  "description": "One injected anomaly whose cause is known: what to inject (window, scope, parameters) and what an investigation should find (expected). Produced by `sentinel-gen scenarios sample`; the ground truth of a run is described by $defs/ground_truth.",
+  "type": "object",
+  "required": [
+    "id",
+    "type",
+    "description",
+    "window",
+    "scope",
+    "parameters",
+    "expected"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z_]+-[0-9]{2,}$",
+      "description": "<type>-<number>, unique in a set of instances."
+    },
+    "type": {
+      "enum": [
+        "stockout",
+        "rep_departure",
+        "price_increase",
+        "promo_end",
+        "delivery_delay",
+        "channel_competitor",
+        "returns_spike",
+        "mix_shift",
+        "pipeline_fault",
+        "seasonal_control"
+      ]
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "window": {
+      "$ref": "#/$defs/window"
+    },
+    "scope": {
+      "type": "object",
+      "description": "Where the anomaly is injected, by natural key; the keys depend on the type.",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "parameters": {
+      "type": "object",
+      "description": "Values drawn from the type's template (evaluation/scenarios/templates).",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number"
+        ]
+      }
+    },
+    "expected": {
+      "type": "object",
+      "required": [
+        "metric",
+        "cause_type",
+        "dimension_path",
+        "magnitude"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "metric": {
+          "type": "string",
+          "pattern": "^[a-z_]+$",
+          "description": "Name of a metric of the semantic layer (semantic/metrics)."
+        },
+        "cause_type": {
+          "enum": [
+            "business",
+            "data_quality",
+            "seasonal"
+          ]
+        },
+        "dimension_path": {
+          "$ref": "#/$defs/dimension_path"
+        },
+        "magnitude": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Expected relative change of the metric in the scope over the window, against what it would have been without the cause (-0.3 is a 30 % drop). Null when no abnormal change is expected."
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "stockout"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scope": {
+            "required": [
+              "warehouse",
+              "brand"
+            ],
+            "propertyNames": {
+              "enum": [
+                "warehouse",
+                "brand",
+                "product"
+              ]
+            }
+          },
+          "expected": {
+            "properties": {
+              "cause_type": {
+                "const": "business"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "rep_departure"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scope": {
+            "required": [
+              "sales_rep"
+            ],
+            "propertyNames": {
+              "enum": [
+                "sales_rep"
+              ]
+            }
+          },
+          "expected": {
+            "properties": {
+              "cause_type": {
+                "const": "business"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "price_increase"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scope": {
+            "required": [
+              "category"
+            ],
+            "propertyNames": {
+              "enum": [
+                "category"
+              ]
+            }
+          },
+          "expected": {
+            "properties": {
+              "cause_type": {
+                "const": "business"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "promo_end"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scope": {
+            "required": [
+              "brand",
+              "category"
+            ],
+            "propertyNames": {
+              "enum": [
+                "brand",
+                "category"
+              ]
+            }
+          },
+          "expected": {
+            "properties": {
+              "cause_type": {
+                "const": "business"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "delivery_delay"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scope": {
+            "required": [
+              "warehouse"
+            ],
+            "propertyNames": {
+              "enum": [
+                "warehouse"
+              ]
+            }
+          },
+          "expected": {
+            "properties": {
+              "cause_type": {
+                "const": "business"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "channel_competitor"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scope": {
+            "required": [
+              "city"
+            ],
+            "propertyNames": {
+              "enum": [
+                "city"
+              ]
+            }
+          },
+          "expected": {
+            "properties": {
+              "cause_type": {
+                "const": "business"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "returns_spike"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scope": {
+            "required": [
+              "brand",
+              "category"
+            ],
+            "propertyNames": {
+              "enum": [
+                "brand",
+                "category"
+              ]
+            }
+          },
+          "expected": {
+            "properties": {
+              "cause_type": {
+                "const": "business"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "mix_shift"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scope": {
+            "required": [
+              "region",
+              "from_channel",
+              "to_channel"
+            ],
+            "propertyNames": {
+              "enum": [
+                "region",
+                "from_channel",
+                "to_channel"
+              ]
+            }
+          },
+          "expected": {
+            "properties": {
+              "cause_type": {
+                "const": "business"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "pipeline_fault"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scope": {
+            "required": [
+              "table"
+            ],
+            "propertyNames": {
+              "enum": [
+                "table"
+              ]
+            }
+          },
+          "expected": {
+            "properties": {
+              "cause_type": {
+                "const": "data_quality"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "seasonal_control"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scope": {
+            "maxProperties": 0
+          },
+          "expected": {
+            "properties": {
+              "cause_type": {
+                "const": "seasonal"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "window": {
+      "type": "object",
+      "description": "Days the anomaly lasts, in local business dates: start inclusive, end exclusive.",
+      "required": [
+        "start",
+        "end"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "end": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        }
+      }
+    },
+    "dimension_path": {
+      "type": "array",
+      "description": "Where the cause lies, from the coarsest semantic dimension to the finest. Values are the ERP's natural keys: region code, city name, channel, category name, brand name, sales rep code, warehouse code. Empty for a cause that is not located in the data (seasonal or pipeline).",
+      "items": {
+        "type": "object",
+        "required": [
+          "dimension",
+          "value"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "dimension": {
+            "enum": [
+              "region",
+              "city",
+              "channel",
+              "category",
+              "brand",
+              "sales_rep",
+              "warehouse"
+            ]
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "ground_truth": {
+      "title": "Ground truth of one scenario in one run",
+      "description": "evaluation/ground_truth/<run_id>/<scenario_id>.json, written when a set of instances is applied.",
+      "type": "object",
+      "required": [
+        "run_id",
+        "scenario_id",
+        "type",
+        "metric",
+        "window",
+        "cause_type",
+        "dimension_path",
+        "expected_magnitude"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{12}$",
+          "description": "Identifies the set of instances: the same instances give the same run id."
+        },
+        "scenario_id": {
+          "type": "string",
+          "pattern": "^[a-z_]+-[0-9]{2,}$"
+        },
+        "type": {
+          "enum": [
+            "stockout",
+            "rep_departure",
+            "price_increase",
+            "promo_end",
+            "delivery_delay",
+            "channel_competitor",
+            "returns_spike",
+            "mix_shift",
+            "pipeline_fault",
+            "seasonal_control"
+          ]
+        },
+        "metric": {
+          "type": "string",
+          "pattern": "^[a-z_]+$"
+        },
+        "window": {
+          "$ref": "#/$defs/window"
+        },
+        "cause_type": {
+          "enum": [
+            "business",
+            "data_quality",
+            "seasonal"
+          ]
+        },
+        "dimension_path": {
+          "$ref": "#/$defs/dimension_path"
+        },
+        "expected_magnitude": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Expected relative change of the metric in the scope over the window, against what it would have been without the cause (-0.3 is a 30 % drop). Null when no abnormal change is expected."
+        }
+      }
+    }
+  }
+}

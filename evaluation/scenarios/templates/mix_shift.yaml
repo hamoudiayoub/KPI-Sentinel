@@ -1,0 +1,12 @@
+type: mix_shift
+description: >-
+  In one region, demand moves from one channel to another: the losing channel orders less and
+  the gaining channel picks the same volume up, so the region's order count barely moves.
+cause_type: business
+metric: order_count
+dimension_path: [region, channel]
+duration_days: [14, 28]
+parameters:
+  shift: {uniform: [0.2, 0.4]}
+  from_channel: {choice: {TRADITIONAL: 0.6, HORECA: 0.4}}
+  to_channel: {choice: {MODERN_TRADE: 0.6, ECOMMERCE: 0.4}}

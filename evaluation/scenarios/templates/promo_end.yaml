@@ -1,0 +1,12 @@
+type: promo_end
+description: >-
+  A promotion on a brand's products of one category runs for a few weeks and ends the day
+  before the window. Sales fall back from the promoted level; the magnitude compares the window
+  with the promotion going on.
+cause_type: business
+metric: units_sold
+dimension_path: [category, brand]
+duration_days: [7, 14]
+parameters:
+  discount_pct: {integers: [15, 25]}
+  promotion_days: {integers: [21, 42]}

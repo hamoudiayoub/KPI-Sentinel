@@ -1,0 +1,9 @@
+type: seasonal_control
+description: >-
+  Negative control: a public holiday, or the first days of Ramadan, from the Moroccan calendar.
+  Activity changes, but for a known seasonal reason; no abnormal cause should be reported.
+  Holidays keep their own days; a Ramadan window covers its first duration_days[1] days.
+cause_type: seasonal
+metric: net_revenue
+dimension_path: []
+duration_days: [14, 14]

@@ -1,0 +1,10 @@
+type: rep_departure
+description: >-
+  A sales rep leaves and the portfolio is not reassigned: nobody visits these points of sale,
+  so they order less. The ERP still attributes them to the departed rep.
+cause_type: business
+metric: net_revenue
+dimension_path: [warehouse, sales_rep]
+duration_days: [14, 28]
+parameters:
+  drop: {uniform: [0.4, 0.7]}
