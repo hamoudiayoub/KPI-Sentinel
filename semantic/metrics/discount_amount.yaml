@@ -1,0 +1,17 @@
+name: discount_amount
+label: Discounts
+label_fr: "Remises"
+description: >-
+  Promotion and volume discounts granted on the lines of non-cancelled orders.
+owner: sales-leadership
+type: base
+base:
+  table: gold.agg_sales_daily
+  measure: sum(discount_amount)
+  time_column: order_date
+unit: MAD
+good_direction: down
+dimensions: [region, city, channel, category, brand, sales_rep, warehouse]
+time_grains: [day, week, month]
+alerting:
+  min_volume: 10000

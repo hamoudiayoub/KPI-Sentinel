@@ -1,0 +1,18 @@
+name: on_time_delivery_rate
+label: On-time delivery rate
+label_fr: "Taux de livraison à l'heure"
+description: >-
+  Share of deliveries made on or before the promised date.
+owner: supply-chain
+type: ratio
+ratio:
+  table: gold.agg_service_daily
+  numerator: sum(on_time_deliveries)
+  denominator: sum(deliveries)
+  time_column: service_date
+unit: ratio
+good_direction: up
+dimensions: [region, city, channel, warehouse]
+time_grains: [day, week, month]
+alerting:
+  min_volume: 0.03

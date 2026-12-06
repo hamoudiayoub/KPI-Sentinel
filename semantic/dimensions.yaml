@@ -1,0 +1,56 @@
+# Dimensions the metrics can be grouped and filtered by.
+#
+# column: column of the gold aggregate tables; table: dimension table holding the labels;
+# available_in: aggregate tables that carry the column. A metric may only use dimensions
+# available in its own table (checked by scripts/validate_semantic.py).
+
+dimensions:
+  - name: region
+    label: Region
+    label_fr: Région
+    column: region
+    table: gold.dim_geography
+    available_in: [gold.agg_sales_daily, gold.agg_service_daily]
+  - name: city
+    label: City
+    label_fr: Ville
+    column: city
+    table: gold.dim_geography
+    available_in: [gold.agg_sales_daily, gold.agg_service_daily]
+  - name: channel
+    label: Channel
+    label_fr: Canal
+    column: channel
+    table: gold.dim_customer
+    available_in: [gold.agg_sales_daily, gold.agg_service_daily]
+  - name: category
+    label: Category
+    label_fr: Catégorie
+    column: category
+    table: gold.dim_product
+    available_in: [gold.agg_sales_daily]
+  - name: brand
+    label: Brand
+    label_fr: Marque
+    column: brand
+    table: gold.dim_product
+    available_in: [gold.agg_sales_daily]
+  - name: sales_rep
+    label: Sales representative
+    label_fr: Commercial
+    column: sales_rep
+    table: gold.dim_sales_rep
+    available_in: [gold.agg_sales_daily]
+  - name: warehouse
+    label: Warehouse
+    label_fr: Entrepôt
+    column: warehouse
+    table: gold.dim_warehouse
+    available_in: [gold.agg_sales_daily, gold.agg_service_daily]
+
+# Drill-down paths, from the coarsest level to the finest.
+hierarchies:
+  - name: geography
+    levels: [region, city]
+  - name: catalog
+    levels: [category, brand]

@@ -1,0 +1,18 @@
+name: units_per_order
+label: Units per order
+label_fr: "Unités par commande"
+description: >-
+  Packs per order: units sold divided by the number of orders.
+owner: sales-leadership
+type: ratio
+ratio:
+  table: gold.agg_sales_daily
+  numerator: sum(units)
+  denominator: cardinality(merge(cast(orders_hll AS HyperLogLog)))
+  time_column: order_date
+unit: units
+good_direction: up
+dimensions: [region, city, channel, category, brand, sales_rep, warehouse]
+time_grains: [day, week, month]
+alerting:
+  min_volume: 1

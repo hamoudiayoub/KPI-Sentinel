@@ -1,0 +1,18 @@
+name: avg_unit_price
+label: Average unit price
+label_fr: "Prix moyen unitaire"
+description: >-
+  Gross revenue per pack: gross revenue divided by units sold. Moves with prices and with the product mix.
+owner: sales-leadership
+type: ratio
+ratio:
+  table: gold.agg_sales_daily
+  numerator: sum(gross_revenue)
+  denominator: sum(units)
+  time_column: order_date
+unit: MAD
+good_direction: up
+dimensions: [region, city, channel, category, brand, sales_rep, warehouse]
+time_grains: [day, week, month]
+alerting:
+  min_volume: 5

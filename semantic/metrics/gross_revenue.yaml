@@ -1,0 +1,22 @@
+name: gross_revenue
+label: Gross revenue
+label_fr: "Chiffre d'affaires brut"
+description: >-
+  Gross amount of the lines of non-cancelled orders, before discounts and returns.
+owner: sales-leadership
+type: base
+base:
+  table: gold.agg_sales_daily
+  measure: sum(gross_revenue)
+  time_column: order_date
+unit: MAD
+good_direction: up
+dimensions: [region, city, channel, category, brand, sales_rep, warehouse]
+time_grains: [day, week, month]
+decomposition:
+  method: multiplicative
+  children:
+    - order_count
+    - avg_order_value
+alerting:
+  min_volume: 50000

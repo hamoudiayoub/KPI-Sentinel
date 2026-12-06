@@ -1,0 +1,23 @@
+name: avg_order_value
+label: Average order value
+label_fr: "Panier moyen"
+description: >-
+  Gross revenue per order: total gross revenue divided by the number of orders.
+owner: sales-leadership
+type: ratio
+ratio:
+  table: gold.agg_sales_daily
+  numerator: sum(gross_revenue)
+  denominator: cardinality(merge(cast(orders_hll AS HyperLogLog)))
+  time_column: order_date
+unit: MAD
+good_direction: up
+dimensions: [region, city, channel, category, brand, sales_rep, warehouse]
+time_grains: [day, week, month]
+decomposition:
+  method: multiplicative
+  children:
+    - units_per_order
+    - avg_unit_price
+alerting:
+  min_volume: 50

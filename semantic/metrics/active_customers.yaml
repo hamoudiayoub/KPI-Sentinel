@@ -1,0 +1,17 @@
+name: active_customers
+label: Active customers
+label_fr: "Clients actifs"
+description: >-
+  Number of distinct points of sale with at least one non-cancelled order, merged from HyperLogLog sketches.
+owner: sales-leadership
+type: base
+base:
+  table: gold.agg_sales_daily
+  measure: cardinality(merge(cast(customers_hll AS HyperLogLog)))
+  time_column: order_date
+unit: customers
+good_direction: up
+dimensions: [region, city, channel, category, brand, sales_rep, warehouse]
+time_grains: [day, week, month]
+alerting:
+  min_volume: 20

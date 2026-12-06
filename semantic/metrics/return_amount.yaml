@@ -1,0 +1,17 @@
+name: return_amount
+label: Returns
+label_fr: "Retours"
+description: >-
+  Net amount of the products returned by customers, counted on the return date.
+owner: sales-leadership
+type: base
+base:
+  table: gold.agg_sales_daily
+  measure: sum(return_amount)
+  time_column: order_date
+unit: MAD
+good_direction: down
+dimensions: [region, city, channel, category, brand, sales_rep, warehouse]
+time_grains: [day, week, month]
+alerting:
+  min_volume: 10000

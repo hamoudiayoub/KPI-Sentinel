@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/hamoudiayoub/KPI-Sentinel/semantic/schema/metric.schema.json",
+  "title": "Metric",
+  "description": "One business metric of the semantic layer: how it is computed, along which dimensions, and how a change of the metric breaks down into its factors.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "label", "label_fr", "description", "owner", "type", "unit", "good_direction", "dimensions", "time_grains"],
+  "properties": {
+    "name": {
+      "description": "Identifier, equal to the file name without .yaml.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "label": {"type": "string", "minLength": 1},
+    "label_fr": {"description": "Label shown in the French user interface.", "type": "string", "minLength": 1},
+    "description": {"type": "string", "minLength": 10},
+    "owner": {"description": "Team accountable for the definition.", "type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+    "type": {"enum": ["base", "ratio", "derived"]},
+    "base": {
+      "description": "A base metric is one aggregate over one table.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["table", "measure", "time_column"],
+      "properties": {
+        "table": {"$ref": "#/$defs/table"},
+        "measure": {"$ref": "#/$defs/aggregate"},
+        "time_column": {"$ref": "#/$defs/column"}
+      }
+    },
+    "ratio": {
+      "description": "A ratio is sum(numerator) / sum(denominator) over the selected rows, never an average of row ratios.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["table", "numerator", "denominator", "time_column"],
+      "properties": {
+        "table": {"$ref": "#/$defs/table"},
+        "numerator": {"$ref": "#/$defs/aggregate"},
+        "denominator": {"$ref": "#/$defs/aggregate"},
+        "time_column": {"$ref": "#/$defs/column"}
+      }
+    },
+    "derived": {
+      "description": "A derived metric combines other metrics with + - * / and parentheses.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expression"],
+      "properties": {
+        "expression": {"type": "string", "pattern": "^[a-z0-9_ +\\-*/().]+$"}
+      }
+    },
+    "unit": {"enum": ["MAD", "orders", "customers", "units", "ratio"]},
+    "good_direction": {"description": "Whether an increase is good news.", "enum": ["up", "down"]},
+    "dimensions": {
+      "description": "Dimensions the metric can be grouped or filtered by; each must be declared in dimensions.yaml.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/name"},
+      "uniqueItems": true
+    },
+    "time_grains": {
+      "type": "array",
+      "items": {"enum": ["day", "week", "month"]},
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "decomposition": {
+      "description": "How a change of the metric splits into the changes of its children. additive: metric = sum of sign × child. multiplicative: metric = product of the children.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "children"],
+      "properties": {
+        "method": {"enum": ["additive", "multiplicative"]},
+        "children": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "oneOf": [
+              {"$ref": "#/$defs/name"},
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["metric", "sign"],
+                "properties": {
+                  "metric": {"$ref": "#/$defs/name"},
+                  "sign": {"enum": [1, -1]}
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "alerting": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_volume": {"description": "Smallest absolute change, in the metric's unit, worth an alert.", "type": "number", "exclusiveMinimum": 0}
+      }
+    }
+  },
+  "allOf": [
+    {"if": {"properties": {"type": {"const": "base"}}}, "then": {"required": ["base"], "not": {"anyOf": [{"required": ["ratio"]}, {"required": ["derived"]}]}}},
+    {"if": {"properties": {"type": {"const": "ratio"}}}, "then": {"required": ["ratio"], "not": {"anyOf": [{"required": ["base"]}, {"required": ["derived"]}]}}},
+    {"if": {"properties": {"type": {"const": "derived"}}}, "then": {"required": ["derived"], "not": {"anyOf": [{"required": ["base"]}, {"required": ["ratio"]}]}}}
+  ],
+  "$defs": {
+    "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+    "column": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+    "table": {"description": "Schema-qualified table, such as gold.agg_sales_daily.", "type": "string", "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$"},
+    "aggregate": {
+      "description": "A Trino aggregate expression over columns of the table, such as sum(gross_revenue).",
+      "type": "string",
+      "pattern": "^[a-z_]+\\(.+\\)$"
+    }
+  }
+}

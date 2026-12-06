@@ -1,0 +1,23 @@
+name: net_revenue
+label: Net revenue
+label_fr: "Chiffre d'affaires net"
+description: >-
+  Gross revenue minus discounts and returns: what the distributor actually keeps from its sales.
+owner: sales-leadership
+type: base
+base:
+  table: gold.agg_sales_daily
+  measure: sum(net_revenue)
+  time_column: order_date
+unit: MAD
+good_direction: up
+dimensions: [region, city, channel, category, brand, sales_rep, warehouse]
+time_grains: [day, week, month]
+decomposition:
+  method: additive
+  children:
+    - {metric: gross_revenue, sign: 1}
+    - {metric: discount_amount, sign: -1}
+    - {metric: return_amount, sign: -1}
+alerting:
+  min_volume: 50000

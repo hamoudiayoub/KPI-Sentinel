@@ -1,0 +1,18 @@
+name: orders_per_customer
+label: Orders per customer
+label_fr: "Commandes par client"
+description: >-
+  Ordering frequency: number of orders divided by the number of active customers.
+owner: sales-leadership
+type: ratio
+ratio:
+  table: gold.agg_sales_daily
+  numerator: cardinality(merge(cast(orders_hll AS HyperLogLog)))
+  denominator: cardinality(merge(cast(customers_hll AS HyperLogLog)))
+  time_column: order_date
+unit: ratio
+good_direction: up
+dimensions: [region, city, channel, category, brand, sales_rep, warehouse]
+time_grains: [day, week, month]
+alerting:
+  min_volume: 0.2
