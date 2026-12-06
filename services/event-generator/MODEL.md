@@ -73,6 +73,20 @@ The backfill stops at its end date: orders keep the status reached by then (`PLA
 
 The live stream uses the same model on a simulated clock. For a tick covering `[t0, t1)`, the expected number of new orders is the sum of the points of sale's daily rates, times the share of the day's orders that the two waves place between `t0` and `t1`, times the day's market shock and the `--rate-scale`; the actual number is Poisson around it. Orders get the same baskets, prices and promotions (read from the ERP, so live price changes apply), and the same lifecycle, stored in `sim.order_schedule` and applied when the clock passes each step.
 
+## Scenarios
+
+Injected anomalies ([evaluation/scenarios](../../evaluation/scenarios/README.md)) bend the model through a few knobs, set day by day from the scenarios active that day (`DayEffects` in `demand.py`):
+
+| Knob | Neutral value | Turned by |
+|---|---|---|
+| Order rate multiplier per point of sale | 1 | `rep_departure`, `channel_competitor`, `mix_shift` |
+| Line multiplier per category | 1 | `price_increase`: `(1 + increase) ^ -elasticity` |
+| Products out of stock per warehouse | none | `stockout`: customers of that warehouse pick another product of the category |
+| Late share, extra delay, cancellation rate per warehouse | `late_delivery_rate`, 0, `cancellation_rate` | `delivery_delay` |
+| Return rate per product | `return_rate` | `returns_spike` |
+
+Catalog changes go through the catalog itself: a `price_increase` adds a price change at the start of its window and withdraws it at the end; a `promo_end` adds the promotion that ends the day before its window. Each day draws from its own generator, so the days outside a scenario's window are exactly those of the same history without it.
+
 ## Determinism
 
 Each day draws from its own generator, seeded by `(seed, day)`; prices, promotions, sizes and popularity have their own streams. The same seed, scale and end date always produce the same history, whatever the batching.

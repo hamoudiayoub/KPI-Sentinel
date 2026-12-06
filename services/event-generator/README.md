@@ -34,7 +34,9 @@ uv run --package event-generator sentinel-gen seed --seed 42 [--force]
 |---|---|
 | `seed` | Loads geography, warehouses, sales reps, customers, brands, categories, products and opening stock, in one transaction. Refuses to touch a non-empty ERP unless `--force`, which empties every ERP table first. |
 | `backfill` | Generates the order history before `--end` (default 2026-11-01): price changes, promotions, orders, lines, deliveries and returns, one transaction per month. `--months 18`, `--scale 1.0` (order volume), `--seed 42`. Refuses to touch existing transactions unless `--force`. The model is described in [MODEL.md](MODEL.md). |
-| `live` | Runs the live stream (see below). `--speed 60` simulated seconds per real second, `--rate-scale 1.0`, `--late-ratio 0` and `--max-lateness 2h` for late events, `--bootstrap` to seed and backfill an empty ERP first. |
+| `backfill --scenarios <folder>` | Applies the scenario instances whose window falls in the history, and writes their ground truth to `evaluation/ground_truth/<run_id>/` (`--ground-truth` to change it). |
+| `live` | Runs the live stream (see below). `--speed 60` simulated seconds per real second, `--rate-scale 1.0`, `--late-ratio 0` and `--max-lateness 2h` for late events, `--bootstrap` to seed and backfill an empty ERP first, `--scenarios <folder>` to apply the scenario instances still ahead of the clock. |
+| `scenarios sample` | Draws anomaly scenarios with a known cause (`--n 50 --seed 7 --out <folder>`), with non-overlapping windows and scopes; see [evaluation/scenarios](../../evaluation/scenarios/README.md). Pure: no database. |
 | `fingerprint` | Prints a SHA-256 per table, computed on the business content (audit timestamps and database-assigned keys excluded), to compare two runs. |
 
 ## Determinism
@@ -55,11 +57,12 @@ A restart resumes at the persisted clock, so nothing is skipped or written twice
 
 With `--late-ratio`, a share of the new orders gets a business timestamp (`placed_at`) up to `--max-lateness` in the past, to exercise late data downstream.
 
-Metrics on `:8094/metrics`: `sentinel_gen_events_total{type}` (orders, lines, status changes, stock movements, restocks, price changes, promotions, returns), `sentinel_gen_expected_orders_total` (the demand model's target, to compare with created orders), `sentinel_gen_sim_clock_seconds`, `sentinel_gen_tick_duration_seconds`.
+Metrics on `:8094/metrics`: `sentinel_gen_events_total{type}` (orders, lines, status changes, stock movements, restocks, price changes, promotions, returns, and the changes and stock-outs written for scenarios), `sentinel_gen_expected_orders_total` (the demand model's target, to compare with created orders), `sentinel_gen_sim_clock_seconds`, `sentinel_gen_tick_duration_seconds`.
 
 ## Tests
 
 ```bash
 uv run pytest services/event-generator -m "not integration"   # pure, no network or Docker
 uv run pytest services/event-generator -m integration         # Testcontainers Postgres + ERP migrations
+uv run pytest services/event-generator -k scenario             # scenario sampling and the effect of each type
 ```

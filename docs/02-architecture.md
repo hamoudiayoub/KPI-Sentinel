@@ -205,6 +205,10 @@ Key rules: a ratio is computed as `sum(numerator) / sum(denominator)`, never as 
 | `sentinel.investigation.completed.v1` | agent-service | platform-api | `investigation_id` | 6 | 30 days |
 | `<topic>-retry-N`, `<topic>-dlt` | Spring Kafka | operations | same | same | 14 days |
 
+### Evaluation scenarios
+
+An injected anomaly is described by `evaluation/scenarios/scenario.schema.json`: a window, a scope named with the ERP's natural keys, parameters and the expected finding. Applying a set of instances writes `evaluation/ground_truth/<run_id>/<scenario_id>.json` (`$defs/ground_truth`): metric, window, `cause_type` (`business`, `data_quality`, `seasonal`), `dimension_path` and expected magnitude, for the evaluation harness. The run id is a hash of the instance set, so the same instances always give the same ground truth ([evaluation/scenarios](../evaluation/scenarios/README.md)).
+
 ### REST API (platform-api)
 
 `/api/v1` prefix, JSON, `application/problem+json` errors (RFC 9457), cursor pagination, `Idempotency-Key` header accepted on `POST` requests that create resources. Specification exported to `contracts/openapi/platform-api.yaml`.

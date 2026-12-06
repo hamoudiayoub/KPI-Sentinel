@@ -80,6 +80,8 @@ The `atlas-erp` connector (`infra/connect/connectors/atlas-erp.json`) reads the 
 
 Debezium delivers at least once. Connect commits source offsets periodically, after the records are acknowledged by Kafka (`acks=all`). After a crash, the connector restarts from the last committed offset and replays the changes since then: they appear twice in the topic, with the same LSN. A graceful stop commits the offsets first, so a planned restart normally produces no duplicate. Consumers therefore deduplicate on the LSN or apply changes idempotently (the silver `MERGE` keeps the latest LSN per key).
 
+The `pipeline_fault` evaluation scenario exercises both cases on purpose: it pauses the connector for a window (changes arrive late, none is lost), or delivers every change a table received during a window twice ([evaluation/scenarios](../evaluation/scenarios/README.md)).
+
 ## Partitioning and ordering
 
 Kafka orders messages within a partition, never across partitions. The partitioning of the CDC topics decides which changes a consumer is guaranteed to see in commit order.
