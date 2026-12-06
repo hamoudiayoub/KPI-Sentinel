@@ -197,7 +197,7 @@ Key rules: a ratio is computed as `sum(numerator) / sum(denominator)`, never as 
 
 | Topic | Producer | Consumers | Key | Partitions | Retention |
 |---|---|---|---|---|---|
-| `atlas.erp.orders`, `order_lines`, `deliveries`, `returns`, `inventory` | Debezium | Spark bronze | PK (lines re-keyed by `order_id`) | 12 | 7 days |
+| `atlas.erp.orders`, `order_lines`, `deliveries`, `returns`, `inventory` | Debezium | Spark bronze | PK; lines, deliveries and returns partitioned by `order_id` | 12 | 7 days |
 | `atlas.erp.<reference-table>` | Debezium | Spark bronze | PK | 3 | compacted |
 | `sentinel.anomaly.detected.v1` | anomaly-detector | platform-api | `dedup_key` | 6 | 14 days |
 | `sentinel.investigation.requested.v1` | platform-api outbox | agent-service | `investigation_id` | 6 | 14 days |

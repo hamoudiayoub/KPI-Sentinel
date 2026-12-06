@@ -69,7 +69,7 @@ The `atlas-erp` connector (`infra/connect/connectors/atlas-erp.json`) reads the 
 
 - **Publication and slot**: `pgoutput`, the publication `sentinel_pub` created by the migrations (the connector may not create or alter it), and the replication slot `sentinel_slot`. The slot remembers the last position the connector confirmed, so PostgreSQL keeps the WAL until it is read.
 - **Initial snapshot**: on first start, the connector reads every table in a consistent snapshot (`op: r`), then streams changes from the snapshot's position, so no change falls between the two.
-- **Topics**: one per table, `atlas.erp.<table>`, created by Connect (`topic.creation.*`) with replication factor 3.
+- **Topics**: one per table, `atlas.erp.<table>`, created by Connect (`topic.creation.*`) with replication factor 3: 12 partitions and 7 days of retention for facts, 3 compacted partitions for reference data (see [Partitioning and ordering](#partitioning-and-ordering)).
 - **Messages**: JSON without embedded schema. The key is the primary key (`{"id": …}`); the value is the Debezium envelope `{before, after, source, op, ts_ms}`, with `op` `r` (snapshot), `c`, `u` or `d`, and `source` holding the transaction, the LSN and the commit time (`ts_ms`). Decimals are strings (`"129.50"`), so amounts stay exact; timestamps with time zone are ISO 8601 strings; dates are days since 1970-01-01.
 - **Deletes**: a `d` event (`before` set, `after` null) followed by a tombstone (same key, null value), which lets log compaction drop the key.
 - **Previous image**: `orders` and `inventory` use `REPLICA IDENTITY FULL`, so their updates carry the whole previous row (status transitions, stock before and after); other tables only carry their key in `before`.
@@ -79,6 +79,50 @@ The `atlas-erp` connector (`infra/connect/connectors/atlas-erp.json`) reads the 
 ### Delivery guarantees
 
 Debezium delivers at least once. Connect commits source offsets periodically, after the records are acknowledged by Kafka (`acks=all`). After a crash, the connector restarts from the last committed offset and replays the changes since then: they appear twice in the topic, with the same LSN. A graceful stop commits the offsets first, so a planned restart normally produces no duplicate. Consumers therefore deduplicate on the LSN or apply changes idempotently (the silver `MERGE` keeps the latest LSN per key).
+
+## Partitioning and ordering
+
+Kafka orders messages within a partition, never across partitions. The partitioning of the CDC topics decides which changes a consumer is guaranteed to see in commit order.
+
+| Topics | Partitions | Partition chosen from | Cleanup |
+|---|---|---|---|
+| `orders` | 12 | murmur3 hash of `id` | delete after 7 days |
+| `order_lines`, `deliveries`, `returns` | 12 | murmur3 hash of `order_id` | delete after 7 days |
+| `inventory` | 12 | the key (`warehouse_id`, `product_id`), Kafka's default partitioner | delete after 7 days |
+| `regions`, `cities`, `warehouses`, `sales_reps`, `customers`, `brands`, `categories`, `products`, `price_changes`, `promotions` | 3 | the key (`id`), Kafka's default partitioner | compact |
+
+**An order travels with its lines.** Two `PartitionRouting` transforms set the partition: `routeOrders` hashes `id` on `atlas.erp.orders`, `routeOrderChildren` hashes `order_id` on `order_lines`, `deliveries` and `returns` (`change.<field>` reads `after`, or `before` for a delete). Both use the same hash and the same partition count, so an order, its lines, its delivery and its returns always land in the same partition. The connector has a single task that produces in WAL order, so within that partition a consumer sees them in commit order: lines with their order, a delivery after the shipment. `make test-integration` checks it on one order; `infra/kafka/tests/check_partitioning.py --orders 1000` checks it on the latest orders.
+
+**Message keys do not change.** The transforms choose the partition only: an order line keeps its own primary key as message key. Deduplication on the key and the LSN keeps working, and a key still identifies one row.
+
+**Why no global ordering.** A total order would need a single partition per topic, hence a single consumer, and there would still be no order between topics. It is not needed here: the metrics are daily aggregates computed in the lakehouse; bronze appends every change with its LSN, and silver keeps the latest LSN per key, so the final state does not depend on the arrival order of different rows. What must stay together, an order and its children, shares a partition.
+
+**Consequences for consumers.**
+
+- A consumer group can use up to 12 consumers on a fact topic and 3 on a reference topic.
+- To order the changes of one row, use `source.lsn`, not offsets: offsets are only comparable within one partition.
+- A delete of a line, a delivery or a return carries only its key in `before` (those tables keep the default replica identity), so it has no `order_id`; the transform then leaves it, and the following tombstone, to Kafka's default partitioner. The ERP never deletes these rows, and fact topics are not compacted, so this costs nothing today.
+- Facts stay 7 days in Kafka: enough to replay an incident or restart a job; the lakehouse keeps the history. A new consumer that needs older facts reads bronze, or triggers a new Debezium snapshot. Compacted reference topics keep the latest version of every key, so a new consumer can rebuild the full reference data from the start of the topic.
+
+### Changing the partitioning of existing topics
+
+`topic.creation.*` only applies when Connect creates a topic. On an environment whose topics already exist, align them before applying the connector: the routing writes to partitions up to 11, which must exist. Kafka can add partitions but never remove them.
+
+```bash
+docker compose -f infra/compose/docker-compose.yml exec kafka-1 bash -c '
+  for t in orders order_lines deliveries returns inventory; do
+    /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-1:29092 --alter --topic atlas.erp.$t --partitions 12
+    /opt/kafka/bin/kafka-configs.sh --bootstrap-server kafka-1:29092 --alter --entity-type topics \
+      --entity-name atlas.erp.$t --add-config cleanup.policy=delete,retention.ms=604800000
+  done
+  for t in regions cities warehouses sales_reps customers brands categories products price_changes promotions; do
+    /opt/kafka/bin/kafka-configs.sh --bootstrap-server kafka-1:29092 --alter --entity-type topics \
+      --entity-name atlas.erp.$t --add-config cleanup.policy=compact
+  done'
+make connectors-apply
+```
+
+Events produced before the change stay where they are, so the changes of one order may be split between an old and a new partition; the LSN still orders them. To check only the new events: `check_partitioning.py --since <time of make connectors-apply>`.
 
 ## Access
 
