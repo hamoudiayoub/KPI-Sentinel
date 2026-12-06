@@ -31,7 +31,7 @@ EXEC        := $(COMPOSE) exec $$([ -t 0 ] || echo -T)
         test-java test-python test-web test-integration \
         fmt-java fmt-python \
         up down ps logs reset psql-source psql-platform check-env seed gen \
-        connectors-apply connector-status
+        connectors-apply connector-status pipeline-fault
 
 help: ## List the available targets
 > @awk 'BEGIN { FS = ":.*## "; printf "\nUsage: make <target>\n" } \
@@ -142,3 +142,7 @@ connectors-apply: check-env ## Create or update the Kafka Connect connectors (id
 
 connector-status: ## Show the state of every connector and its tasks
 > @curl -fsS "$(CONNECT_URL)/connectors?expand=status" | python -m json.tool
+
+pipeline-fault: ## Inject a pipeline_fault scenario on the live stream (SCENARIO=instance file)
+> @test -n "$(SCENARIO)" || { echo "set SCENARIO=<pipeline_fault instance .json>" >&2; exit 1; }
+> CONNECT_URL="$(CONNECT_URL)" $(UV) run python infra/connect/pipeline_fault.py "$(SCENARIO)"
