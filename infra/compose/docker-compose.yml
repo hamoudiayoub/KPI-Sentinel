@@ -14,7 +14,7 @@
 name: ${COMPOSE_PROJECT_NAME:-kpi-sentinel}
 
 x-postgres-defaults: &postgres-defaults
-  image: postgres:18.7-bookworm
+  image: postgres:19.0-bookworm
   restart: unless-stopped
   networks: [sentinel]
   shm_size: 256mb
