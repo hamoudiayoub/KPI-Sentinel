@@ -16,7 +16,9 @@ make ps
 | Profile | Services |
 |---|---|
 | `core` | `postgres-source` (ERP, `atlas` database, schema applied by `flyway-source`), `postgres-platform` (`platform`, `keycloak`, `nessie`, `dagster` databases), `kafka-1` to `kafka-3`, `kafka-init` (topics), `kafka-ui` (http://localhost:8080), `event-generator` (seeds and backfills an empty ERP on first start, a few minutes, then runs the live stream; metrics on http://localhost:8094/metrics), `kafka-connect` (http://localhost:8083) and `connect-init` (applies the Debezium connector; its first snapshot reads the ERP, about 3.4 million rows, in a few minutes) |
-| `lake`, `platform`, `obs` | Added with their components |
+| `lake` | `postgres-platform` (also in `core`: Nessie's commit log), `minio` (S3 API http://localhost:9000, console http://localhost:9001), `minio-init` (buckets `lakehouse` and `checkpoints`, service account `LAKEHOUSE_S3_ACCESS_KEY`), `nessie` (http://localhost:19120), `trino` (http://localhost:8088) and `trino-init` (one schema per layer). Runs without `core`: `make up PROFILE=lake` |
+| `platform`, `obs` | Added with their components |
+| `tools` | `spark`: one-off Spark jobs, `docker compose run --rm spark spark-submit <job.py>`; never started by `make up` |
 | `all` | Every service |
 
 Connect to a database:
@@ -49,6 +51,7 @@ make reset
 
 ```bash
 make test-integration   # wal_level, platform databases, role isolation
+uv run python pipelines/streaming/tests/smoke_spark_trino.py   # lake: Spark and Trino share tables
 ```
 
 ## Common problems

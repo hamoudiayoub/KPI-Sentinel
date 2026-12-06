@@ -56,10 +56,11 @@ Principles:
 | kafka-ui | Kafbat UI | Topic inspection | 8080 | core |
 | kafka-connect | Debezium Connect | ERP CDC and platform outbox | 8083 | core |
 | postgres-platform | PostgreSQL | `platform`, `keycloak`, `nessie`, `dagster` databases | 5433 | core |
-| minio | MinIO | S3-compatible object storage | 9000 / 9001 | lake |
+| minio | MinIO (community fork image, ADR-0013) | S3-compatible object storage | 9000 / 9001 | lake |
 | nessie | Project Nessie | Versioned Iceberg catalog | 19120 | lake |
 | trino | Trino | Distributed SQL engine | 8088 | lake |
 | spark-streaming | Spark + Iceberg | Bronze, silver and maintenance jobs | 4040 | lake |
+| spark | Spark + Iceberg + Nessie | One-off jobs (`docker compose run --rm spark …`), same image | — | tools |
 | dagster | Dagster | Orchestration of dbt, maintenance, detection | 3000 | lake |
 | keycloak | Keycloak | OIDC, roles, tenants | 8180 | platform |
 | platform-api | Spring Boot | API, semantics, alerts, investigations, outbox | 8090 | platform |
@@ -124,6 +125,14 @@ sequenceDiagram
 | Staging / intermediate | `lakehouse.staging`, `lakehouse.intermediate` | dbt models `stg_`, `int_` |
 | Gold | `lakehouse.gold` | `fct_order_lines`, `fct_deliveries`, `fct_returns`, `dim_*`, `agg_sales_daily`, `agg_service_daily` |
 | Quality | `lakehouse.quality` | `dq_results`, `late_events` |
+
+### Storage and catalog
+
+- One catalog, `lakehouse`, declared identically in Spark (`pipelines/streaming/conf/spark-defaults.conf`) and Trino (`infra/trino/etc/catalog/lakehouse.properties`): Iceberg tables tracked by Nessie on the branch `main`, files in MinIO. A table written by one engine is read by the other.
+- Iceberg format version 2, the version both engines read and write in full.
+- Bucket `lakehouse`: table files under `s3://lakehouse/warehouse/<schema>/`. Bucket `checkpoints`: Spark streaming checkpoints. Spark and Trino use one service account whose policy only reaches these two buckets; the MinIO administrator account is used for setup only.
+- Nessie keeps one commit per table change, in the `nessie` database of `postgres-platform`.
+- The schemas, one per layer, are created by `trino-init` at every start (`infra/trino/init/create-schemas.sql`).
 
 ### Gold aggregate tables
 
@@ -236,7 +245,7 @@ An injected anomaly is described by `evaluation/scenarios/scenario.schema.json`:
 
 - OIDC authentication (Keycloak), roles `ADMIN`, `ANALYST`, `VIEWER`, `SERVICE`; `tenant_id` claim.
 - Service to service: OAuth2 client credentials.
-- The agent queries Trino with a read-only user limited to the `gold` schema and `quality.dq_results`; SQL is validated before execution.
+- The agent queries Trino as `agent_ro`, a read-only user limited to the `gold` schema and `quality.dq_results` by file-based access control (`infra/trino/etc/rules.json`), with no impersonation; SQL is validated before execution. Trino has no authentication yet: its port is bound to `127.0.0.1`.
 - Tool outputs are treated as data, never as instructions (defense against prompt injection).
 - Secrets only in `.env` (not committed); gitleaks scan in pre-commit and in CI.
 - Threat model: `docs/design/rca-agent.md` (agent) and `docs/security/threat-model.md` (platform).
@@ -270,11 +279,11 @@ An injected anomaly is described by `evaluation/scenarios/scenario.schema.json`:
 | Profile | Content | RAM |
 |---|---|---|
 | `core` | 2 Postgres, 3 Kafka, Connect, Kafka UI, generator | ~5 GB estimated; measured so far: 2 Postgres ~70 MB, 3 Kafka nodes ~1.3 GB, Kafka UI ~290 MB (idle) |
-| `lake` | MinIO, Nessie, Trino, Spark, Dagster | ~6 GB |
+| `lake` | MinIO, Nessie, Trino (with `postgres-platform`, so it runs without `core`), Spark, Dagster | ~6 GB estimated; measured so far: Trino ~0.75 GB idle and ~0.95 GB under queries, MinIO ~0.35 GB, Nessie ~0.28 GB, a one-off Spark job (`tools` profile) ~0.6 GB |
 | `platform` | Keycloak, platform-api, agent-service, anomaly-detector, web | ~3 GB |
 | `obs` | OTel Collector, Prometheus, Grafana, Tempo, Loki | ~1.5 GB |
 
-Profiles can be combined: `make up PROFILE="core lake"`. Every service also belongs to the `all` profile. Ports are bound to `127.0.0.1` and can be changed in `infra/compose/.env`; each service has a memory limit. Operations: [docs/runbooks/local-environment.md](runbooks/local-environment.md).
+Profiles can be combined: `make up PROFILE="core lake"`. Every service also belongs to the `all` profile, except the one-off containers of the `tools` profile (`docker compose run --rm spark …`). Ports are bound to `127.0.0.1` and can be changed in `infra/compose/.env`; each service has a memory limit. Operations: [docs/runbooks/local-environment.md](runbooks/local-environment.md).
 
 ## 11. Repository layout
 
@@ -334,3 +343,10 @@ Each row gives the verification date and what compatibility was checked.
 | Kafka UI (image `kafbat/kafka-ui:v1.5.1`) | 1.5.1 | 2026-11-25 | Kafka 4.4.0 |
 | Debezium Connect (image `quay.io/debezium/connect:3.7.1.Final`) | Debezium 3.7.1, Kafka Connect 4.3.1, Java 25 | 2026-11-25 | Tested by Debezium with PostgreSQL 14 to 18 (`pgoutput`) and Kafka Connect 3.1+; brokers 4.4.0 |
 | Event generator runtime (image `python:3.12.16-slim-bookworm`, uv 0.13.9) | Python 3.12.16 | 2026-11-25 | numpy 2.5, psycopg 3.3, pydantic 2.14, typer 0.29 (locked in `uv.lock`) |
+| Object storage (images `pgsty/silo:RELEASE.2026-11-12T00-00-00Z`, `pgsty/mc:RELEASE.2026-11-12T00-00-00Z`) | MinIO community fork, release 2026-11-12 | 2026-12-06 | S3 API with path-style URLs and static keys, used by Iceberg `S3FileIO` 1.12.0 and Trino's native S3 file system (ADR-0013) |
+| Project Nessie (image `ghcr.io/projectnessie/nessie:0.110.1`) | 0.110.1 | 2026-12-06 | Version store `JDBC2` on PostgreSQL 18.7; API v2 used by Iceberg's `NessieCatalog` 1.12.0 (Spark) and by Trino's Nessie client 0.108.8 |
+| Trino (image `trinodb/trino:484`) | 484, Java 25 | 2026-12-06 | Bundles Iceberg 1.12.0 (same as Spark) and the Nessie client 0.108.8; native S3 file system (`fs.s3.enabled`, the legacy one was removed in 481) |
+| Spark image (base `apache/spark:4.1.4-scala2.13-java21-python3-ubuntu`) | Spark 4.1.4, Scala 2.13, Java 21, Python 3.10 | 2026-12-06 | Newest Spark line with an Iceberg runtime (no 4.2 or 4.3 build of Iceberg 1.12.0); Hadoop client 3.4.2 |
+| Iceberg Spark runtime and AWS bundle (`iceberg-spark-runtime-4.1_2.13`, `iceberg-aws-bundle`) | 1.12.0 | 2026-12-06 | Spark 4.1; format version 2 tables read and written by Trino 484 |
+| Nessie Spark SQL extensions (`nessie-spark-extensions-4.1_2.13`) | 0.110.1 | 2026-12-06 | Spark 4.1 and Iceberg 1.12.0, Nessie server 0.110.1 |
+| Python clients of the tests (`trino`, `boto3`) | 0.340.0, 1.44.19 | 2026-12-06 | Trino 484, the S3 API of the object storage (locked in `uv.lock`) |
