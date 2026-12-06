@@ -14,5 +14,6 @@
 | [0010](0010-guided-agent-loop-spring-ai.md) | Guided-loop agent, Spring AI | Accepted |
 | [0011](0011-opentelemetry-observability.md) | OpenTelemetry observability | Accepted |
 | [0012](0012-keycloak-oidc.md) | OIDC with Keycloak | Accepted |
+| [0013](0013-minio-community-fork-image.md) | MinIO from its community fork image | Accepted |
 
 New ADR: copy `docs/templates/adr.md`, take the next number, add a row here. An accepted ADR is never edited; it is replaced by a new ADR that marks it "Superseded by ADR-XXXX".
