@@ -12,6 +12,9 @@ timeout_s="$1"
 shift
 compose=("$@")
 deadline=$(( $(date +%s) + timeout_s ))
+# Only the services of the selected profiles: containers of other profiles may have been
+# stopped on purpose (to free memory) and must not count.
+mapfile -t services < <("${compose[@]}" config --services)
 
 while true; do
   pending=()
@@ -31,7 +34,7 @@ while true; do
         pending+=("$service ($state)")
         ;;
     esac
-  done < <("${compose[@]}" ps --all --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}')
+  done < <("${compose[@]}" ps --all --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}' "${services[@]}")
 
   if [ "${#pending[@]}" -eq 0 ]; then
     echo "All services are ready."

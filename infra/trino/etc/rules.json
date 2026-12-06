@@ -1,0 +1,28 @@
+{
+  "catalogs": [
+    { "user": "agent_ro", "catalog": "lakehouse", "allow": "read-only" },
+    { "user": "agent_ro", "allow": "none" },
+    { "allow": "all" }
+  ],
+  "schemas": [
+    { "user": "agent_ro", "owner": false },
+    { "owner": true }
+  ],
+  "tables": [
+    { "user": "agent_ro", "catalog": "lakehouse", "schema": "gold", "privileges": ["SELECT"] },
+    {
+      "user": "agent_ro",
+      "catalog": "lakehouse",
+      "schema": "quality",
+      "table": "dq_results",
+      "privileges": ["SELECT"]
+    },
+    { "user": "agent_ro", "privileges": [] },
+    { "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP", "GRANT_SELECT"] }
+  ],
+  "queries": [
+    { "user": "agent_ro", "allow": ["execute"] },
+    { "allow": ["execute", "view", "kill"] }
+  ],
+  "impersonation": []
+}

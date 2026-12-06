@@ -6,6 +6,7 @@
 #   platform  Keycloak, platform-api, agent-service, anomaly-detector, web
 #   obs       OpenTelemetry Collector, Prometheus, Grafana, Tempo, Loki
 #   all       every service
+#   tools     one-off containers run on demand (`docker compose run --rm`), never by `make up`
 #
 # Ports are bound to 127.0.0.1 only: nothing is exposed to the local network.
 # Values come from .env next to this file (copy .env.example).
@@ -294,7 +295,8 @@ services:
   # Databases of the platform services, one database and one owner role per service.
   postgres-platform:
     <<: *postgres-defaults
-    profiles: [core, all]
+    # Also in `lake`: Nessie keeps its commit log here, and the lake can run without Kafka.
+    profiles: [core, lake, all]
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PLATFORM_PASSWORD:?set POSTGRES_PLATFORM_PASSWORD in infra/compose/.env}
@@ -315,6 +317,155 @@ services:
       retries: 10
       start_period: 10s
 
+  # --- Lakehouse (profile lake): ADR-0003, docs/02-architecture.md §4 -----------------
+
+  # S3 object storage. MinIO no longer publishes images: this is its community-maintained
+  # fork, a drop-in replacement with the same API, settings and console (ADR-0013).
+  minio:
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    profiles: [lake, all]
+    restart: unless-stopped
+    networks: [sentinel]
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in infra/compose/.env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in infra/compose/.env}
+    ports:
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "silo", "healthcheck", "live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # Buckets `lakehouse` and `checkpoints`, and the service account of Spark and Trino.
+  minio-init:
+    image: pgsty/mc:RELEASE.2026-11-12T00-00-00Z
+    profiles: [lake, all]
+    networks: [sentinel]
+    entrypoint: ["/bin/sh", "/init/init.sh"]
+    depends_on:
+      minio: { condition: service_healthy }
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in infra/compose/.env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in infra/compose/.env}
+      LAKEHOUSE_S3_ACCESS_KEY: ${LAKEHOUSE_S3_ACCESS_KEY:?set LAKEHOUSE_S3_ACCESS_KEY in infra/compose/.env}
+      LAKEHOUSE_S3_SECRET_KEY: ${LAKEHOUSE_S3_SECRET_KEY:?set LAKEHOUSE_S3_SECRET_KEY in infra/compose/.env}
+    volumes:
+      - ../minio:/init:ro
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  # Versioned Iceberg catalog: each table's current metadata file, one commit per change.
+  # The commit log is stored in the `nessie` database of postgres-platform.
+  nessie:
+    image: ghcr.io/projectnessie/nessie:0.110.1
+    profiles: [lake, all]
+    restart: unless-stopped
+    networks: [sentinel]
+    depends_on:
+      postgres-platform: { condition: service_healthy }
+    environment:
+      NESSIE_VERSION_STORE_TYPE: JDBC2
+      NESSIE_VERSION_STORE_PERSIST_JDBC_DATASOURCE: postgresql
+      QUARKUS_DATASOURCE_POSTGRESQL_JDBC_URL: jdbc:postgresql://postgres-platform:5432/nessie
+      QUARKUS_DATASOURCE_POSTGRESQL_USERNAME: nessie
+      QUARKUS_DATASOURCE_POSTGRESQL_PASSWORD: ${NESSIE_DB_PASSWORD:?set NESSIE_DB_PASSWORD in infra/compose/.env}
+      JAVA_OPTS_APPEND: -Xmx256m
+    ports:
+      - "127.0.0.1:${NESSIE_PORT:-19120}:19120"
+    healthcheck:
+      # Quarkus serves its health checks on the management port, 9000.
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/q/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  # Distributed SQL engine of dbt, the semantic layer and the agent: catalog `lakehouse`.
+  trino:
+    image: trinodb/trino:484
+    profiles: [lake, all]
+    restart: unless-stopped
+    networks: [sentinel]
+    depends_on:
+      nessie: { condition: service_healthy }
+      minio-init: { condition: service_completed_successfully }
+    environment:
+      LAKEHOUSE_S3_ACCESS_KEY: ${LAKEHOUSE_S3_ACCESS_KEY:?set LAKEHOUSE_S3_ACCESS_KEY in infra/compose/.env}
+      LAKEHOUSE_S3_SECRET_KEY: ${LAKEHOUSE_S3_SECRET_KEY:?set LAKEHOUSE_S3_SECRET_KEY in infra/compose/.env}
+    ports:
+      - "127.0.0.1:${TRINO_PORT:-8088}:8080"
+    volumes:
+      - ../trino/etc/catalog:/etc/trino/catalog:ro
+      - ../trino/etc/jvm.config:/etc/trino/jvm.config:ro
+      - ../trino/etc/access-control.properties:/etc/trino/access-control.properties:ro
+      - ../trino/etc/rules.json:/etc/trino/rules.json:ro
+    # The image's health check, with time to start: Trino needs about two minutes with
+    # its small heap on a busy laptop.
+    healthcheck:
+      test: ["CMD", "/usr/lib/trino/bin/health-check"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 180s
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+  # Schemas of the lakehouse catalog, one per layer.
+  trino-init:
+    image: trinodb/trino:484
+    profiles: [lake, all]
+    networks: [sentinel]
+    depends_on:
+      trino: { condition: service_healthy }
+    entrypoint:
+      ["trino", "--server", "http://trino:8080", "--user", "sentinel", "--file", "/init/create-schemas.sql"]
+    volumes:
+      - ../trino/init:/init:ro
+    healthcheck:
+      disable: true
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # Spark with Iceberg and Nessie, for one-off jobs:
+  #   docker compose run --rm spark spark-submit <job.py>
+  # The streaming jobs run as their own services, from the same image.
+  spark:
+    build:
+      context: ../../pipelines/streaming
+    image: kpi-sentinel/spark:local
+    profiles: [tools]
+    networks: [sentinel]
+    environment:
+      AWS_ACCESS_KEY_ID: ${LAKEHOUSE_S3_ACCESS_KEY:?set LAKEHOUSE_S3_ACCESS_KEY in infra/compose/.env}
+      AWS_SECRET_ACCESS_KEY: ${LAKEHOUSE_S3_SECRET_KEY:?set LAKEHOUSE_S3_SECRET_KEY in infra/compose/.env}
+      AWS_REGION: us-east-1
+    volumes:
+      - ../../pipelines/streaming:/opt/sentinel/streaming:ro
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
 networks:
   sentinel:
     name: sentinel
@@ -325,3 +476,4 @@ volumes:
   kafka-1-data:
   kafka-2-data:
   kafka-3-data:
+  minio-data:
