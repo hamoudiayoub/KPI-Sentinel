@@ -60,6 +60,7 @@ select = [
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = ["S101", "S106", "S310", "S603", "S607", "S608", "ANN"]   # asserts, test credentials, local HTTP, docker calls, fixture SQL, optional annotations
 "**/conftest.py" = ["S106", "S603", "S607"]   # test helpers use test credentials and call docker
+"infra/stack_helpers.py" = ["S603"]   # runs docker compose for the tests
 
 [tool.ruff.lint.isort]
 known-first-party = ["sentinel_gen"]
