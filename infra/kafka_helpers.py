@@ -1,4 +1,4 @@
-"""Small Kafka helpers for the integration tests: read a topic from a known position."""
+"""Kafka helpers for the integration tests: describe a topic, read it from a known position."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from confluent_kafka import Consumer, TopicPartition
+from confluent_kafka.admin import AdminClient, ConfigResource, ResourceType
 
 
 @dataclass(frozen=True)
@@ -20,18 +21,33 @@ class Record:
     value: dict | None  # None for a tombstone
 
 
+def _client_config(bootstrap: str) -> dict[str, str]:
+    return {
+        "bootstrap.servers": bootstrap,
+        # The brokers advertise localhost, which Windows resolves to ::1 first; Docker
+        # Desktop does not forward IPv6, so each connection would stall before falling back.
+        "broker.address.family": "v4",
+    }
+
+
 def _consumer(bootstrap: str) -> Consumer:
     return Consumer(
-        {
-            "bootstrap.servers": bootstrap,
+        _client_config(bootstrap)
+        | {
             "group.id": f"test-{uuid.uuid4().hex}",
-            # The brokers advertise localhost, which Windows resolves to ::1 first; Docker
-            # Desktop does not forward IPv6, so each connection would stall before falling back.
-            "broker.address.family": "v4",
             "enable.auto.commit": False,
             "auto.offset.reset": "earliest",
         }
     )
+
+
+def describe_topic(bootstrap: str, topic: str) -> tuple[int, dict[str, str]]:
+    """The partition count and the effective configuration of `topic`."""
+    admin = AdminClient(_client_config(bootstrap))
+    partitions = len(admin.list_topics(topic, timeout=10).topics[topic].partitions)
+    resource = ConfigResource(ResourceType.TOPIC, topic)
+    entries = admin.describe_configs([resource])[resource].result(timeout=10)
+    return partitions, {name: entry.value for name, entry in entries.items()}
 
 
 def end_positions(bootstrap: str, topic: str) -> list[TopicPartition]:
