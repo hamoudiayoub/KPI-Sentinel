@@ -1,6 +1,6 @@
 # Build context: the repository root (the package depends on the workspace lock file and on
 # the shared Moroccan calendar).
-FROM python:3.12.16-slim-bookworm
+FROM python:3.15.2-slim-bookworm
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /usr/local/bin/uv
 
