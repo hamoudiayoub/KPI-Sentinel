@@ -93,7 +93,7 @@ services:
 
   # Applies the ERP schema migrations, then exits. Safe to re-run: applied versions are skipped.
   flyway-source:
-    image: flyway/flyway:13.13.0-alpine
+    image: flyway/flyway:13.14.0-alpine
     profiles: [core, all]
     command: migrate
     networks: [sentinel]
