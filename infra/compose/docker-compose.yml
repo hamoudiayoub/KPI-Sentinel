@@ -93,7 +93,7 @@ services:
 
   # Applies the ERP schema migrations, then exits. Safe to re-run: applied versions are skipped.
   flyway-source:
-    image: flyway/flyway:13.13.0-alpine
+    image: flyway/flyway:13.15.0-alpine
     profiles: [core, all]
     command: migrate
     networks: [sentinel]
@@ -205,7 +205,7 @@ services:
   # Kafka Connect with the Debezium connectors, in distributed mode: connector configs,
   # offsets and statuses live in replicated Kafka topics, not on the container.
   kafka-connect:
-    image: quay.io/debezium/connect:3.7.1.Final
+    image: quay.io/debezium/connect:3.8.0.Final
     restart: unless-stopped
     profiles: [core, all]
     networks: [sentinel]
@@ -245,7 +245,7 @@ services:
 
   # Creates or updates the connectors of infra/connect/connectors/, then exits.
   connect-init:
-    image: quay.io/debezium/connect:3.7.1.Final
+    image: quay.io/debezium/connect:3.8.0.Final
     profiles: [core, all]
     networks: [sentinel]
     depends_on:
@@ -369,7 +369,7 @@ services:
   # Versioned Iceberg catalog: each table's current metadata file, one commit per change.
   # The commit log is stored in the `nessie` database of postgres-platform.
   nessie:
-    image: ghcr.io/projectnessie/nessie:0.110.1
+    image: ghcr.io/projectnessie/nessie:0.110.2
     profiles: [lake, all]
     restart: unless-stopped
     networks: [sentinel]
